@@ -798,13 +798,14 @@
     const used = Array.from({ length: ROWS }, (_, y) => y).filter((y) => Array.from({ length: word.width }, (_, x) => on(x, y)).some(Boolean));
     const first = used[0], rows = used[used.length - 1] - first + 1;
 
-    const top = 10, bottom = h - 54, tall = bottom - top, middle = w / 2;
+    // Uses the full height. Names too long for the paper get narrower letters, so they need a flatter angle.
+    const top = 10, bottom = h - 10, tall = bottom - top, middle = w / 2;
     const wide = Math.min((w - 40) / spread, tall / stretch / rows * word.width * 2 / (1 + spread)); // at the bottom
     const image = g.getImageData(0, 0, w, h), px = image.data, dark = channels(DARK);
     // Scribbles: flat strokes. Each has a rank from 0 to 1, spread evenly over neighbouring strokes, so from
     // the flat angle they blur into one grey. Letters draw more ranks than the paper around them. Beside the
     // word there are as many as in the word on average, in short pieces, so its place doesn't show.
-    const STROKE = 6, random = (a, b) => { const r = Math.sin(a * 127.1 + b * 311.7) * 43758.5453; return r - Math.floor(r); };
+    const STROKE = 4, random = (a, b) => { const r = Math.sin(a * 127.1 + b * 311.7) * 43758.5453; return r - Math.floor(r); };
     const share = bits.filter((v, i) => i % 4 === 3 && v && i >= first * word.width * 4 && i < (first + rows) * word.width * 4).length / (rows * word.width);
     const beside = share * (1 - gaps) + (1 - share) * scribble;
     const rank = (x, y, pieces) => {
@@ -826,13 +827,6 @@
       }
     }
     g.putImageData(image, 0, 0);
-
-    g.strokeStyle = g.fillStyle = DARK; // the eye shows where to look from
-    g.lineWidth = 4;
-    g.lineCap = "round";
-    const y = h - 25;
-    g.beginPath(); g.moveTo(middle - 32, y); g.quadraticCurveTo(middle, y - 32, middle + 32, y); g.quadraticCurveTo(middle, y + 30, middle - 32, y); g.stroke();
-    g.beginPath(); g.arc(middle, y - 4, 9, 0, 7); g.fill();
     return c;
   }
   function drawFiles() {

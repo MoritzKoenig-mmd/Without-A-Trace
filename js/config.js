@@ -101,10 +101,10 @@ const CONFIG = {
   ],
 
   angle: {
-    stretch: 7, // how many times too tall the letters are: higher = harder to read from the front, flatter angle needed
+    stretch: 4.5, // how many times too tall the letters are: higher = harder to read from the front, flatter angle needed
     spread: 1.2, // how much wider the top is than the bottom, to match the view from below
-    scribble: 0.28, // share of the paper covered by scribbles: higher = better hidden, but fainter from the angle too
-    gaps: 0.28, // share of the letters broken up by gaps: same effect
+    scribble: 0.31, // share of the paper covered by scribbles: higher = better hidden, but fainter from the angle too
+    gaps: 0.31, // share of the letters broken up by gaps: same effect
   },
 
   passwordLabel: "password",
