@@ -393,11 +393,18 @@
     s.locked = true;
     s.after = { at: now + 1300, run: () => say(CONFIG.coco.batteryEmpty, { blocking: true, then: end }) };
   }
+  function restPen() { // only the tip shows at the bottom edge, so the keyboard is free
+    const p = s.stylus;
+    p.restFrom = { x: p.tx, y: p.ty }; // it stays there until the pointer really moves away from here
+    p.tx = 465;
+    p.ty = H - 56;
+  }
   function openFile(row) {
     if (row.kind === "folder") return refuse(row);
     Sound.tap();
     if (row.kind === "picture") { s.file = row.photo; return; }
     s.speech = null;
+    restPen();
     if (s.seen.has("password")) return go("password");
     const first = !s.seen.has("lock");
     go("lock");
@@ -752,7 +759,7 @@
     if (s.screen === "lock") {
       ctx.drawImage(img.lock, 0, down.hinge);
       drawGlow("lock", 0, down.hinge, 720, 640);
-      ctx.drawImage(img.lock, 360, 395, 140, 235, 360, 395 + down.hinge, 140, 235); // the keyhole stays dark
+      ctx.drawImage(img.lock, 345, 355, 110, 165, 345, 355 + down.hinge, 110, 165); // the keyhole stays dark
     }
     if (s.screen === "password") {
       moved(down.picture, () => { ink.drawImage(img.ink_password, 0, 0); drawTyped(); });
@@ -895,8 +902,11 @@
     x: (e.clientX * place.ratio - place.x) / place.unit,
     y: (e.clientY * place.ratio - place.y) / place.unit,
   });
-  function aim(p) {
+  function aim(p, tapped = false) {
     if (p.y < BOTTOM.y) return;
+    const from = s.stylus.restFrom;
+    if (from && !tapped && Math.hypot(p.x - from.x, p.y - from.y) < 60) return; // a finger never holds quite still
+    s.stylus.restFrom = null;
     s.stylus.tx = Math.max(BOTTOM.x, Math.min(BOTTOM.x + BOTTOM.w, p.x));
     s.stylus.ty = p.y;
   }
@@ -909,7 +919,7 @@
       e.preventDefault();
       Sound.wake();
       const p = at(e);
-      aim(p);
+      aim(p, true);
       tap(p);
     });
     for (const type of ["pointerup", "pointercancel", "blur"]) addEventListener(type, () => { s.held = false; });
@@ -961,6 +971,7 @@
     if (name === "coco") say(CONFIG.coco.wrong.flat().concat(CONFIG.coco.stickers));
     if (name === "bird" || name === "glitch") s.photo = "bird";
     if (name === "glitch") { s.locked = true; startGlitch(); }
+    if (name === "lock" || name === "password") restPen();
     if (name === "angle") { s.screen = "files"; s.file = "angle"; }
     if (name === "case") s.locked = true;
   }
