@@ -85,6 +85,28 @@ const CONFIG = {
   },
 
   tiles: { trace: "leave a trace", spy: "spy on them" },
+
+  // DRAFT: the file list behind "spy on them", top to bottom (six rows fill the screen).
+  // "locked" opens the padlock, "picture" shows assets/photo_<photo>.png, "folder" stays shut.
+  // The photo "angle" is no file: the game draws catName in stretched letters under scribbles, readable
+  // when the phone is tilted and seen from below.
+  // PLACEHOLDER pictures: flowers, forest and portrait are also in the locked gallery.
+  files: [
+    { kind: "locked", name: "keep out!" },
+    { kind: "picture", name: "flowers", photo: "flowers" },
+    { kind: "picture", name: "in the woods", photo: "forest" },
+    { kind: "folder", name: "school" },
+    { kind: "picture", name: "just me", photo: "portrait" },
+    { kind: "picture", name: "tilt me", photo: "angle" },
+  ],
+
+  angle: {
+    stretch: 7, // how many times too tall the letters are: higher = harder to read from the front, flatter angle needed
+    spread: 1.2, // how much wider the top is than the bottom, to match the view from below
+    scribble: 0.28, // share of the paper covered by scribbles: higher = better hidden, but fainter from the angle too
+    gaps: 0.28, // share of the letters broken up by gaps: same effect
+  },
+
   passwordLabel: "password",
   closeHint: "close it",
   endTitle: "end of night 3",

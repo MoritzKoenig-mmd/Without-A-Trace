@@ -215,7 +215,7 @@
   }
 
   // ---------------------------------------------------------------- state
-  const ORDER = ["home", "doodle", "lock", "password", "gallery"];
+  const ORDER = ["home", "doodle", "files", "lock", "password", "gallery"];
   const INTERACTIVE = new Set(ORDER);
   let s, now = performance.now();
 
@@ -225,6 +225,7 @@
       seen: new Set(["home"]), // each new screen uses up one battery mark
       typed: "", typedAt: 0, wrong: 0, shakeAt: -1e9,
       pressed: null, held: false, repeatAt: 0, layer: "letters", shift: false,
+      file: null, // the picture opened from the file list
       photo: null, refuse: null, clueAt: -1e9,
       speech: null, after: null, locked: false,
       stylus: { x: 465, y: 1006 + down.tiles, tx: 465, ty: 1006 + down.tiles },
@@ -235,8 +236,8 @@
 
   const BATTERY = CONFIG.battery;
   function marksLeft() {
-    // Screens alone never empty the battery: one try is always left. The gallery is free.
-    const opened = ["doodle", "lock", "password"].filter((n) => s.seen.has(n)).length;
+    // Screens alone never empty the battery: one try is always left. The padlock and the gallery are free.
+    const opened = ["doodle", "files", "password"].filter((n) => s.seen.has(n)).length;
     const atPassword = Math.max(BATTERY.wrongPassword, BATTERY.full - opened * BATTERY.newScreen);
     return Math.max(0, atPassword - s.wrong * BATTERY.wrongPassword);
   }
@@ -308,7 +309,9 @@
     { x: 81, y: 1193, w: 275, h: 77 }, { x: 366, y: 1193, w: 275, h: 77 },
   ];
   const END_BUTTON = { x: 190, y: 680, w: 340, h: 110 };
-  let TILE, PHOTOS, REST;
+  const ROW_LINES = [640, 732, 843, 954, 1065, 1176, 1270]; // file list: edges of the rows
+  const LIST = { left: 64, icon: 76, name: 195, lock: 626, bar: { x: 22, y: 8, w: 27, h: 111 } };
+  let TILE, PHOTOS, REST, FILES;
 
   function arrange(height) {
     H = height;
@@ -326,6 +329,8 @@
     const bigger = (r) => ({ ...r, x: Math.round(361 + (r.x - 361) * grow), y: Math.round(BOTTOM.y + (r.y - 640) * grow), w: Math.round(r.w * grow), h: Math.round(r.h * grow) });
     PHOTOS = PHOTOS_BASE.map(bigger);
     REST = REST_BASE.map(bigger);
+    const line = ROW_LINES.map((y) => Math.round(BOTTOM.y + (y - 640) * grow)); // the rows grow with it too
+    FILES = CONFIG.files.slice(0, 6).map((f, i) => ({ ...f, x: LIST.left, y: line[i], w: 710 - LIST.left, h: line[i + 1] - line[i] }));
     Keyboard.place(Math.round(extra * 0.86), down.hinge + Math.round(extra * 0.05)); // keys stay clear of the home bar
     for (const c of [canvas, inkCanvas]) { c.width = W; c.height = H; } // this also resets the settings below
     ctx.imageSmoothingEnabled = true; // pictures are smooth; only the filter makes pixels
@@ -388,6 +393,16 @@
     s.locked = true;
     s.after = { at: now + 1300, run: () => say(CONFIG.coco.batteryEmpty, { blocking: true, then: end }) };
   }
+  function openFile(row) {
+    if (row.kind === "folder") return refuse(row);
+    Sound.tap();
+    if (row.kind === "picture") { s.file = row.photo; return; }
+    s.speech = null;
+    if (s.seen.has("password")) return go("password");
+    const first = !s.seen.has("lock");
+    go("lock");
+    if (first) say(CONFIG.coco.lock);
+  }
   function openPhoto(p) {
     s.photo = p.name;
     if (p.name !== "bird") { Sound.tap(); return; }
@@ -437,9 +452,12 @@
       else if (inside(p, TILE.spy)) {
         Sound.tap();
         s.speech = null;
-        if (s.seen.has("password")) go("password");
-        else { const first = !s.seen.has("lock"); go("lock"); if (first) say(CONFIG.coco.lock); }
+        s.file = null;
+        go("files");
       }
+    } else if (s.screen === "files") {
+      const row = FILES.find((r) => inside(p, r));
+      if (row) openFile(row);
     } else if (s.screen === "lock" || s.screen === "password") {
       const key = Keyboard.find(p, s.layer);
       if (key) press(key, true);
@@ -741,6 +759,7 @@
       shiftInk({ x: 60, y: 200 + down.picture, w: 600, h: 250 }, 2 * shake(s.shakeAt, 420));
     }
     if (keys) popup = drawKeyboard();
+    if (s.screen === "files") drawFiles();
     if (s.screen === "gallery") drawGallery();
     if (s.refuse) shiftInk(s.refuse.rect, shake(s.refuse.at));
 
@@ -760,11 +779,80 @@
     ctx.drawImage(img.case, (W - cut) / 2, 0, cut, edge, 0, 0, W, room);
     ctx.drawImage(img.case, 0, edge, W, BASE_H - edge, 0, room, W, BASE_H - edge);
   }
-  function drawGallery() {
+  function drawBigPhoto(photo) { // on the upper screen
     const big = { x: 49, y: 127 + down.picture, w: 622, h: 464 };
-    if (s.photo) drawGlow("photo_" + s.photo, big.x, big.y, big.w, big.h);
-    if (s.photo) ctx.drawImage(img["photo_" + s.photo], big.x, big.y, big.w, big.h);
+    if (photo) drawGlow("photo_" + photo, big.x, big.y, big.w, big.h);
+    if (photo) ctx.drawImage(img["photo_" + photo], big.x, big.y, big.w, big.h);
     outline(big, 4, YELLOW);
+  }
+  // The password as a drawing to be read from a flat angle: every letter far too tall and wider at the top.
+  // Seen from below with the phone tilted, both cancel out and the letters look normal.
+  function angleDrawing() {
+    const w = 622, h = 464, [c, g] = buffer(w, h), { stretch, spread, scribble, gaps } = CONFIG.angle;
+    g.fillStyle = YELLOW;
+    g.fillRect(0, 0, w, h);
+
+    const name = PASSWORD.toUpperCase(), [word, wg] = buffer(textWidth(name, 1), ROWS);
+    text(wg, name, 0, 0, 1, YELLOW);
+    const bits = wg.getImageData(0, 0, word.width, ROWS).data, on = (x, y) => x >= 0 && x < word.width && y >= 0 && y < ROWS && bits[(y * word.width + x) * 4 + 3] ? 1 : 0;
+    const used = Array.from({ length: ROWS }, (_, y) => y).filter((y) => Array.from({ length: word.width }, (_, x) => on(x, y)).some(Boolean));
+    const first = used[0], rows = used[used.length - 1] - first + 1;
+
+    const top = 10, bottom = h - 54, tall = bottom - top, middle = w / 2;
+    const wide = Math.min((w - 40) / spread, tall / stretch / rows * word.width * 2 / (1 + spread)); // at the bottom
+    const image = g.getImageData(0, 0, w, h), px = image.data, dark = channels(DARK);
+    // Scribbles: flat strokes. Each has a rank from 0 to 1, spread evenly over neighbouring strokes, so from
+    // the flat angle they blur into one grey. Letters draw more ranks than the paper around them. Beside the
+    // word there are as many as in the word on average, in short pieces, so its place doesn't show.
+    const STROKE = 6, random = (a, b) => { const r = Math.sin(a * 127.1 + b * 311.7) * 43758.5453; return r - Math.floor(r); };
+    const share = bits.filter((v, i) => i % 4 === 3 && v && i >= first * word.width * 4 && i < (first + rows) * word.width * 4).length / (rows * word.width);
+    const beside = share * (1 - gaps) + (1 - share) * scribble;
+    const rank = (x, y, pieces) => {
+      const line = Math.floor((y + 5 * Math.sin(x / 70 + y / 160)) / STROKE), at = x / 75 + random(line, 1) * 9, i = Math.floor(at), f = at - i, ease = f * f * (3 - 2 * f);
+      const r = line * 0.618034 + 0.25 * (random(line, i + 5) * (1 - ease) + random(line, i + 6) * ease) + (pieces ? 0.5 * random(line, Math.floor(x / 17 + random(line, 2)) + 90) : 0);
+      return r - Math.floor(r);
+    };
+    for (let y = top; y < bottom; y++) {
+      const depth = 1 + (bottom - y) / tall * (spread - 1); // distance from the eye
+      const v = first + rows * (1 - (1 - 1 / depth) / (1 - 1 / spread)) - 0.5, y0 = Math.floor(v), fy = v - y0;
+      for (let x = 0; x < w; x++) {
+        const hand = 1.6 * Math.sin(y / 37 + x / 90) + 0.8 * Math.sin(y / 13 + x / 41); // not ruler-straight
+        const u = ((x + hand - middle) / (wide * depth) + 0.5) * word.width - 0.5, x0 = Math.floor(u), fx = u - x0;
+        const there = (on(x0, y0) * (1 - fx) + on(x0 + 1, y0) * fx) * (1 - fy) + (on(x0, y0 + 1) * (1 - fx) + on(x0 + 1, y0 + 1) * fx) * fy;
+        const letter = there > 0.5, edge = 14 * Math.sin(y * 0.7) + 14; // the scribble ends unevenly
+        if (x < edge || x > w - edge) continue;
+        const away = u < -1 || u > word.width;
+        if (rank(x, y, away) < (away ? beside : letter ? 1 - gaps : scribble)) px.set(dark, (y * w + x) * 4);
+      }
+    }
+    g.putImageData(image, 0, 0);
+
+    g.strokeStyle = g.fillStyle = DARK; // the eye shows where to look from
+    g.lineWidth = 4;
+    g.lineCap = "round";
+    const y = h - 25;
+    g.beginPath(); g.moveTo(middle - 32, y); g.quadraticCurveTo(middle, y - 32, middle + 32, y); g.quadraticCurveTo(middle, y + 30, middle - 32, y); g.stroke();
+    g.beginPath(); g.arc(middle, y - 4, 9, 0, 7); g.fill();
+    return c;
+  }
+  function drawFiles() {
+    if (s.file) drawBigPhoto(s.file); // empty until a picture is opened
+    const middle = (r, h) => Math.round(r.y + (r.h - h) / 2);
+    for (const r of FILES) {
+      const open = r.kind === "picture" && r.photo === s.file; // the opened picture: pink row, dark text
+      if (open) { ctx.fillStyle = LILAC; ctx.fillRect(r.x, r.y, r.w, r.h); }
+      const name = r.kind === "picture" ? "icon_picture" : "icon_folder", icon = open ? darkCopy(name) : img[name];
+      ink.drawImage(icon, LIST.icon, middle(r, icon.height));
+      text(ink, r.name, LIST.name, middle(r, 51), 3, open ? DARK : YELLOW);
+      if (r.kind === "locked") ink.drawImage(img.icon_lock, LIST.lock, middle(r, img.icon_lock.height));
+    }
+    ink.fillStyle = YELLOW;
+    for (const r of FILES.slice(1)) ink.fillRect(r.x, r.y - 1, r.w, 3);
+    ink.fillRect(LIST.left - 1, BOTTOM.y, 3, BOTTOM.h);
+    ink.fillRect(LIST.bar.x, BOTTOM.y + LIST.bar.y, LIST.bar.w, LIST.bar.h); // scroll bar
+  }
+  function drawGallery() {
+    drawBigPhoto(s.photo);
     PHOTOS.concat(REST).forEach((r, i) => {
       ctx.drawImage(img["thumb_" + i], r.x, r.y, r.w, r.h);
       outline(i < 4 ? r : { ...r, h: 200 }, 6, r.name && r.name === s.photo ? YELLOW : GREY);
@@ -872,13 +960,14 @@
   function jump(name) {
     reset();
     s.speech = null;
-    const path = { home: 1, doodle: 2, lock: 3, password: 4 }[name] || 5;
+    const path = ORDER.indexOf(name) + 1 || ORDER.length;
     ORDER.slice(0, path).forEach((n) => s.seen.add(n));
     s.since = now;
     s.screen = ORDER.includes(name) || name === "case" || name === "end" ? name : name === "coco" ? "home" : "gallery";
     if (name === "coco") say(CONFIG.coco.wrong.flat().concat(CONFIG.coco.stickers));
     if (name === "bird" || name === "glitch") s.photo = "bird";
     if (name === "glitch") { s.locked = true; startGlitch(); }
+    if (name === "angle") { s.screen = "files"; s.file = "angle"; }
     if (name === "case") s.locked = true;
   }
   if (CONFIG.devMode) window.DevGame = { jump, calm };
@@ -886,6 +975,7 @@
   addEventListener("resize", fit);
   fit();
   Promise.all(Object.keys(ASSETS).map(load)).then(() => {
+    img.photo_angle = angleDrawing();
     now = performance.now();
     reset();
     listen();

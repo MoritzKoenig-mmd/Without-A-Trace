@@ -57,7 +57,7 @@
       ["beatsPerSecond", "Jitter speed", 'how often the drawing is "redrawn"', 1, 15, 1],
     ],
   };
-  const SCREENS = [["home", "home"], ["coco", "coco talks"], ["doodle", "doodle app"], ["lock", "padlock"], ["password", "password"],
+  const SCREENS = [["home", "home"], ["coco", "coco talks"], ["doodle", "doodle app"], ["files", "file list"], ["angle", "tilt drawing"], ["lock", "padlock"], ["password", "password"],
     ["gallery", "gallery"], ["bird", "bird photo"], ["glitch", "glitch"], ["case", "stickers"], ["end", "end"]];
 
   // Changes survive a reload, unless config.js itself was edited since: then the file wins.
