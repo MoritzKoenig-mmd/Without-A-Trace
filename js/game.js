@@ -442,10 +442,13 @@
     ink.drawImage(c, r.x + dx, r.y);
     ink.restore();
   }
-  function drawStylus() {
+  function moveStylus() {
     const p = s.stylus, k = calm ? 1 : 0.45;
     p.x += (p.tx - p.x) * k;
     p.y += (p.ty - p.y) * k;
+  }
+  function drawStylus() {
+    const p = s.stylus;
     for (const g of [ctx, ink]) {
       g.save();
       g.beginPath(); g.rect(BOTTOM.x, BOTTOM.y, BOTTOM.w, BOTTOM.h); g.clip();
@@ -564,26 +567,23 @@
       ctx.fillRect(0, BOTTOM.y, W, BOTTOM.h);
     }
     ctx.restore();
+    if (kind === "follow") return; // only lights the touch screen
     const cx = 361, cy = 356 + down.picture; // the paper glows into the dark screen around it
     ctx.fillStyle = radial(cx, cy, 480 + breath * 10, [[0, GREY], [0.62, GREY], [1, CLEAR]]);
     ctx.fillRect(0, 0, W, BOTTOM.y - 10);
   }
   function lightPaper() {
-    const { kind, spot, breath } = lightSource();
-    if (kind === "plain") return;
-    let x = 361, y = 340 + down.picture;
-    if (kind === "follow") { // the light on the paper moves with the stylus below
-      x = 57 + 608 * (spot.x - BOTTOM.x) / BOTTOM.w;
-      y = 128 + down.picture + 456 * (spot.y - BOTTOM.y) / BOTTOM.h;
-    }
+    const { kind, breath } = lightSource();
+    if (kind === "plain" || kind === "follow") return;
     ctx.globalCompositeOperation = "multiply"; // darkens paper and pencil alike, so the lines stay readable
-    ctx.fillStyle = radial(x, y, (kind === "follow" ? 470 : 430) + breath * 12, [[0, "#fff"], [0.3, "#fff"], [0.72, "#c4c4c4"], [1, "#808080"]]);
+    ctx.fillStyle = radial(361, 340 + down.picture, 430 + breath * 12, [[0, "#fff"], [0.3, "#fff"], [0.72, "#c4c4c4"], [1, "#808080"]]);
     ctx.fillRect(57, 128 + down.picture, 608, 456);
     ctx.globalCompositeOperation = "source-over";
   }
 
   function drawConsole() {
     const keys = s.screen === "lock" || s.screen === "password";
+    moveStylus(); // before the light, which sits at its tip
     ctx.fillStyle = DARK;
     ctx.fillRect(0, 0, W, H);
     const panel = ctx.createLinearGradient(0, BOTTOM.y, 0, H - 10);
@@ -662,7 +662,9 @@
     updateSpeech();
     holdKey();
     draw();
-    if (filter) filter.show(now, clueGlow(), calm);
+    // With the light at the stylus, the upper screen stays evenly dotted: all light is below.
+    const evenTo = CONFIG.dither.light === "follow" && INTERACTIVE.has(s.screen) ? place.y + (BOTTOM.y - 5) * place.unit : 0;
+    if (filter) filter.show(now, clueGlow(), calm, evenTo);
     else for (const c of [canvas, inkCanvas]) plain.drawImage(c, place.x, place.y, W * place.unit, H * place.unit);
     requestAnimationFrame(frame);
   }

@@ -19,7 +19,7 @@
     ["beatsPerSecond", "Jitter speed", 1, 15, 1, 'how often the drawing is "redrawn"'],
   ];
   const LIGHTS = ["plain", "lamp", "follow", "pulse"];
-  const LIGHT_NOTE = 'light on the home and doodle screens: "plain", "lamp", "follow" or "pulse"';
+  const LIGHT_NOTE = 'light on the home and doodle screens: "plain", "lamp", "follow" (stylus, touch screen only) or "pulse"';
   const MATRIX_NOTE = "dot pattern: 2 = coarse checkerboard, 4 = classic, 8 = finest steps";
   const SCREENS = [["home", "home"], ["coco", "coco talks"], ["doodle", "doodle app"], ["lock", "padlock"], ["password", "password"],
     ["gallery", "gallery"], ["bird", "bird photo"], ["glitch", "glitch"], ["case", "stickers"], ["end", "end"]];

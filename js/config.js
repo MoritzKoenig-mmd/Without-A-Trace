@@ -20,12 +20,12 @@ const CONFIG = {
     cell: 3, // size of one big pixel, in game pixels (the game is 720 wide)
     matrix: 8, // dot pattern: 2 = coarse checkerboard, 4 = classic, 8 = finest steps
     softness: 1, // 0 = flat colour bands, 1 = dithered all the way
-    shade: 1, // light over the whole screen: higher = more dots on flat areas
+    shade: 1.95, // light over the whole screen: higher = more dots on flat areas
     bias: 0, // moves everything towards dark (-) or light (+)
-    bleed: 0.38, // how much line and text edges break up into dots
+    bleed: 0.22, // how much line and text edges break up into dots
     boil: 1.6, // hand-redrawn jitter of lines and pictures, 0 = still
-    beatsPerSecond: 5, // how often the drawing is "redrawn"
-    light: "plain", // light on the home and doodle screens: "plain", "lamp", "follow" or "pulse"
+    beatsPerSecond: 8, // how often the drawing is "redrawn"
+    light: "follow", // light on the home and doodle screens: "plain", "lamp", "follow" (stylus, touch screen only) or "pulse"
     ramp: ["#2B262B", "#383438", "#675D69", "#F190FC", "#FAEFA8"], // colours, dark to light
   },
 

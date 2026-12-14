@@ -18,6 +18,7 @@ const Dither = (() => {
     uniform float cell;      // size of one big pixel in screen pixels
     uniform float softness;  // 0 = flat colour bands, 1 = dithered all the way
     uniform float shade;     // light falling over the whole screen, so flat colours dither too
+    uniform float evenTo;    // inside the game, no light above this height (screen pixels), only even dots
     uniform float bleed;     // how far colours mix into the next big pixel
     uniform float boil;      // stop-motion jitter, in game pixels
     uniform float beat;      // counts up a few times per second
@@ -91,6 +92,7 @@ const Dither = (() => {
       // breathing a little. Dark tones lift, light tones fall, so no area stays flat.
       vec2 c = (mid - view * 0.5) / (view * 0.5);
       float fall = 0.30 + 0.70 * smoothstep(0.0, 1.5, dot(c, c)) + 0.10 * (noise(mid / unit / 110.0 + beat * 0.17) - 0.5);
+      if (mid.y < evenTo && within(uv)) fall = 0.30;
       float pull = k < 1.0 ? mix(0.75, 0.30, k) : k < 2.0 ? mix(0.30, -0.45, k - 1.0) : k < 3.0 ? mix(-0.45, -0.32, k - 2.0) : mix(-0.32, -0.30, k - 3.0);
       k = clamp(k + shade * fall * pull + bias, 0.0, 4.0);
 
@@ -131,7 +133,7 @@ const Dither = (() => {
       gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([0, 0, 1, 0, 0, 1, 1, 1]), gl.STATIC_DRAW);
       gl.enableVertexAttribArray(0);
       gl.vertexAttribPointer(0, 2, gl.FLOAT, false, 0, 0);
-      for (const n of ["picture", "ink", "view", "frame", "unit", "cell", "softness", "shade", "bleed", "boil", "beat", "flare", "on", "matrix", "bias", "art", "ramp"]) at[n] = gl.getUniformLocation(program, n);
+      for (const n of ["picture", "ink", "view", "frame", "unit", "cell", "softness", "shade", "evenTo", "bleed", "boil", "beat", "flare", "on", "matrix", "bias", "art", "ramp"]) at[n] = gl.getUniformLocation(program, n);
       layers.forEach((_, i) => {
         gl.activeTexture(gl.TEXTURE0 + i);
         gl.bindTexture(gl.TEXTURE_2D, gl.createTexture());
@@ -154,7 +156,7 @@ const Dither = (() => {
       gl.uniform1f(at.unit, p.unit);
     }
 
-    function show(ms, flare, calm) {
+    function show(ms, flare, calm, evenTo) { // evenTo: see the shader; 0 = light everywhere
       if (gl.isContextLost()) return;
       gl.uniform3fv(at.ramp, o.ramp.flatMap(rgb));
       gl.uniform1f(at.on, o.on ? 1 : 0);
@@ -162,6 +164,7 @@ const Dither = (() => {
       gl.uniform1f(at.matrix, o.matrix);
       gl.uniform1f(at.softness, o.softness);
       gl.uniform1f(at.shade, o.on ? o.shade : 0);
+      gl.uniform1f(at.evenTo, evenTo);
       gl.uniform1f(at.bias, o.on ? o.bias : 0);
       gl.uniform1f(at.bleed, o.bleed);
       gl.uniform1f(at.beat, calm ? 0 : Math.floor(ms / 1000 * o.beatsPerSecond) % 600);
