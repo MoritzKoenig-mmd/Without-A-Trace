@@ -43,6 +43,7 @@ canvas {
 }
 #dev[hidden], #dev [hidden] { display: none; }
 #dev header { display: flex; align-items: center; gap: 10px; margin-bottom: 10px; }
+#dev h2 { margin: 16px 0 8px; padding-top: 12px; border-top: 1px solid #675D69; color: #F190FC; font: inherit; font-weight: bold; }
 #dev .fps { margin-right: auto; color: #B9ADBB; }
 #dev .row { display: grid; grid-template-columns: 1fr auto; margin-bottom: 12px; }
 #dev .row > input, #dev .row > div { grid-column: 1 / -1; }

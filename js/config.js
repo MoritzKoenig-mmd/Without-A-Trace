@@ -25,7 +25,40 @@ const CONFIG = {
     bleed: 0.22, // how much line and text edges break up into dots
     boil: 1.6, // hand-redrawn jitter of lines and pictures, 0 = still
     beatsPerSecond: 8, // how often the drawing is "redrawn"
-    light: "follow", // light on the home and doodle screens: "plain", "lamp", "follow" (stylus, touch screen only) or "pulse"
+
+    // Light on the drawing (upper screen). Distances in percent: 0 = middle, 100 = the paper's edge.
+    drawColour: "palette", // "yellow", "pink" or "grey" = fades in that one colour, "palette" = through all colours
+    drawStrength: 1.5, // brightness in the middle
+    drawStart: 110, // where the fade begins
+    drawEnd: 195, // where the light is gone
+    drawCurve: 0.95, // shape of the fade: 1 = even, higher = drops quickly, lower = holds on longer
+    drawCorners: 30, // corners of the light: 0 = square, 100 = oval
+    drawSize: 80, // size of the whole light, yellow and pink, in percent
+    drawTop: 100, // how far it reaches up, in percent
+    drawBottom: 115, // down
+    drawLeft: 105,
+    drawRight: 105,
+
+    // Pink under the drawing's light, with its own fade (not with drawColour "palette")
+    pinkStrength: 0, // 0 = no pink
+    pinkStart: 40,
+    pinkEnd: 190,
+    pinkCurve: 1,
+
+    // Light on the lower screen (home and doodle). Distances in game pixels from its centre.
+    light: "follow", // "plain" = none, "lamp" = behind the tiles, "follow" = at the stylus, "pulse" = rings
+    lightColour: "palette", // "yellow", "pink", "grey" or "palette", as above
+    lightStrength: 1,
+    lightStart: 0,
+    lightEnd: 400,
+    lightCurve: 1.35,
+
+    // Glow around the padlock and the photos
+    glow: 1, // strength, 0 = none
+    glowSize: 40, // how far it reaches
+    glowColour: "own", // "own" = the picture's colours, or "yellow", "pink", "grey"
+    glowMotion: "still", // whole upper screen: "still", "breathe" or "flicker"
+
     ramp: ["#2B262B", "#383438", "#675D69", "#F190FC", "#FAEFA8"], // colours, dark to light
   },
 

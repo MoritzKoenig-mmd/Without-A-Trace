@@ -80,6 +80,114 @@
     ctx.globalAlpha = 1;
   }
 
+  // The light a picture throws around itself: a very blurred copy, by default in its own colours.
+  const TINTS = { yellow: YELLOW, pink: LILAC, grey: GREY };
+  const channels = (hex) => [1, 3, 5].map((i) => parseInt(hex.slice(i, i + 2), 16));
+  const brightness = (r, g, b) => 0.299 * r + 0.587 * g + 0.114 * b;
+  const glows = {}; // one per picture, made again when its settings change
+  function glowOf(name, w, h) {
+    const { glowSize: size, glowColour: colour } = CONFIG.dither, made = size + colour;
+    if (glows[name] && glows[name].made === made) return glows[name];
+    const step = Math.max(4, size / 5), reach = size * 4; // small copy: one pixel stands for `step`
+    const cols = Math.ceil((w + reach * 2) / step), rows = Math.ceil((h + reach * 2) / step);
+    const [c, g] = buffer(cols, rows);
+    g.imageSmoothingEnabled = true;
+    g.fillStyle = DARK;
+    g.fillRect(0, 0, cols, rows);
+    g.drawImage(img[name], reach / step, reach / step, w / step, h / step);
+    const data = g.getImageData(0, 0, cols, rows), px = data.data;
+    const sigma = size / step, R = Math.ceil(sigma * 2.4);
+    const weights = Array.from({ length: R * 2 + 1 }, (_, i) => Math.exp(-((i - R) ** 2) / (2 * sigma * sigma))), total = weights.reduce((a, b) => a + b);
+    for (const [next, length, lines, jump] of [[4, cols, rows, cols * 4], [cols * 4, rows, cols, 4]]) { // sideways, then up and down
+      const from = Float32Array.from(px);
+      for (let l = 0; l < lines; l++) for (let i = 0; i < length; i++) for (let ch = 0; ch < 3; ch++) {
+        let sum = 0;
+        for (let k = -R; k <= R; k++) sum += weights[k + R] * from[l * jump + Math.max(0, Math.min(length - 1, i + k)) * next + ch];
+        px[l * jump + i * next + ch] = sum / total;
+      }
+    }
+    if (TINTS[colour]) { // keep the brightness, replace the colour
+      const dark = channels(DARK), tint = channels(TINTS[colour]), lo = brightness(...dark), hi = brightness(...channels(YELLOW));
+      for (let i = 0; i < px.length; i += 4) {
+        const t = Math.min(1, 1.6 * Math.max(0, brightness(px[i], px[i + 1], px[i + 2]) - lo) / (hi - lo));
+        for (let ch = 0; ch < 3; ch++) px[i + ch] = dark[ch] + (tint[ch] - dark[ch]) * t;
+      }
+    }
+    g.putImageData(data, 0, 0);
+    return (glows[name] = { made, c, reach });
+  }
+  function wobble() { // movement of the upper screen's light, around 1
+    const motion = CONFIG.dither.glowMotion, t = Math.floor(now / 100) * 100; // in steps, like the drawings
+    if (calm || motion === "still") return 1;
+    if (motion === "breathe") return 0.8 + 0.2 * Math.sin(t / 700);
+    return 0.82 + 0.1 * Math.sin(t / 190) + 0.08 * Math.sin(t / 83 + 2); // flicker: uneven but mild, no flashing
+  }
+  function drawGlow(name, x, y, w, h) {
+    const strength = CONFIG.dither.glow * wobble();
+    if (strength <= 0) return;
+    ctx.save();
+    ctx.beginPath(); ctx.rect(0, 0, W, BOTTOM.y - 5); ctx.clip(); // the touch screen has its own light
+    ctx.globalCompositeOperation = "lighten";
+    ctx.globalAlpha = Math.min(1, strength);
+    const { c, reach } = glowOf(name, w, h), draw = () => ctx.drawImage(c, x - reach, y - reach, w + reach * 2, h + reach * 2);
+    draw();
+    if (strength > 1) { ctx.globalCompositeOperation = "screen"; ctx.globalAlpha = Math.min(1, (strength - 1) * 0.6); draw(); }
+    ctx.restore();
+  }
+  // One falloff for every light: full until `start`, gone at `end`; `curve` bends the way down.
+  const falloff = (d, start, end, curve) => d <= start ? 1 : d >= end ? 0 : Math.pow(1 - (d - start) / (end - start), curve);
+  const ONE_COLOUR = { grey: 2, pink: 3, yellow: 4 }; // places in the palette, for the filter
+  const mix = (a, b, t) => a.map((v, i) => v + (b[i] - v) * t);
+  const PAPER = { x: 57, y: 128 };
+  const showsDrawing = (screen) => screen === "home" || screen === "doodle";
+
+  // The drawing: a pool of light with the pencil lines on top. Painted small and enlarged, which keeps it smooth.
+  const [pool, poolg] = buffer(90, 102);
+  let pencil = null;
+  function pencilOnly() { // paper.png as a filter: paper = white, pencil = black
+    if (pencil) return pencil;
+    const { width: w, height: h } = img.paper, [c, g] = buffer(w, h);
+    const full = brightness(...channels(YELLOW)), line = brightness(...channels(GREY));
+    g.drawImage(img.paper, 0, 0);
+    const data = g.getImageData(0, 0, w, h), px = data.data;
+    for (let i = 0; i < px.length; i += 4) px[i] = px[i + 1] = px[i + 2] = 255 * (brightness(px[i], px[i + 1], px[i + 2]) - line) / (full - line);
+    g.putImageData(data, 0, 0);
+    return (pencil = c);
+  }
+  // Returns a function that tells how much main light and pink there is at a point of the upper screen.
+  function drawingLight() {
+    const D = CONFIG.dither, { width: w, height: h } = img.paper, x = PAPER.x + w / 2, y = PAPER.y + down.picture + h / 2;
+    const up = wobble() * Math.min(1, (now - s.litAt) / 500); // comes up like a lamp
+    const power = 2 + 18 * (1 - D.drawCorners / 100) ** 3; // 2 = oval, 20 = nearly square
+    const half = (length, reach) => length / 2 * reach / 100 * D.drawSize / 100;
+    const left = half(w, D.drawLeft), right = half(w, D.drawRight), top = half(h, D.drawTop), bottom = half(h, D.drawBottom);
+    return (px, py) => {
+      const nx = Math.abs(px - x) / (px < x ? left : right), ny = Math.abs(py - y) / (py < y ? top : bottom);
+      const r = 100 * Math.pow(nx ** power + ny ** power, 1 / power); // 0 in the middle, 100 at the edge
+      return [
+        Math.min(1, up * D.drawStrength * falloff(r, D.drawStart, D.drawEnd, D.drawCurve)),
+        Math.min(1, up * D.pinkStrength * falloff(r, D.pinkStart, D.pinkEnd, D.pinkCurve)),
+      ];
+    };
+  }
+  function drawPaper() {
+    const D = CONFIG.dither, lightAt = drawingLight();
+    const amounts = filter && ONE_COLOUR[D.drawColour]; // the filter makes the colours: red = main light, green = pink
+    const dark = channels(DARK), colour = channels(TINTS[D.drawColour] || YELLOW);
+    const CELL = 8, data = poolg.createImageData(pool.width, pool.height), px = data.data;
+    for (let j = 0; j < pool.height; j++) for (let i = 0; i < pool.width; i++) {
+      const [main, pink] = lightAt((i + 0.5) * CELL, (j + 0.5) * CELL);
+      px.set([...(amounts ? [255 * main, 255 * pink, 0] : mix(dark, colour, main)), 255], (j * pool.width + i) * 4);
+    }
+    poolg.putImageData(data, 0, 0);
+    ctx.save();
+    ctx.beginPath(); ctx.rect(0, 0, W, BOTTOM.y - 5); ctx.clip(); // the touch screen has its own light
+    ctx.drawImage(pool, 0, 0, pool.width * CELL, pool.height * CELL);
+    ctx.globalCompositeOperation = "multiply";
+    ctx.drawImage(pencilOnly(), PAPER.x, PAPER.y + down.picture);
+    ctx.restore();
+  }
+
   // Hand-drawn frame in 3px cells, like the app tiles
   const frames = {};
   function handFrame(w, h) {
@@ -120,7 +228,7 @@
       photo: null, refuse: null, clueAt: -1e9,
       speech: null, after: null, locked: false,
       stylus: { x: 465, y: 1006 + down.tiles, tx: 465, ty: 1006 + down.tiles },
-      fade: null,
+      fade: null, litAt: now,
     };
     say(CONFIG.coco.start);
   }
@@ -141,7 +249,8 @@
     return c;
   }
   function go(screen, fadeMs = 280) {
-    s.fade = { from: snapshot(), at: now, ms: fadeMs };
+    s.fade = { from: snapshot(), at: now, ms: fadeMs, lowerOnly: showsDrawing(s.screen) || showsDrawing(screen) };
+    if (!showsDrawing(s.screen)) s.litAt = now;
     s.screen = screen;
     s.since = now;
     s.pressed = null;
@@ -343,26 +452,50 @@
   function restart() {
     const from = snapshot();
     reset();
-    s.fade = { from, at: now, ms: 600 };
+    s.fade = { from, at: now, ms: 600, lowerOnly: true };
   }
 
   // ---------------------------------------------------------------- drawing
   const shake = (at, ms = 260) => now - at < ms ? Math.round(Math.sin((now - at) / 18) * 5 * (1 - (now - at) / ms)) : 0;
 
+  const darkCopies = {};
+  function darkCopy(name) {
+    if (darkCopies[name]) return darkCopies[name];
+    const [c, g] = buffer(img[name].width, img[name].height);
+    g.drawImage(img[name], 0, 0);
+    g.globalCompositeOperation = "source-in";
+    g.fillStyle = DARK;
+    g.fillRect(0, 0, c.width, c.height);
+    return (darkCopies[name] = c);
+  }
   function drawStatus() {
-    ink.drawImage(img[clock()], 540, 30);
+    // Yellow on dark. Where the drawing's light shines behind it: with a dark outline, on bright light all dark.
+    const lightAt = showsDrawing(s.screen) && drawingLight();
+    const put = (name, middle, draw) => {
+      const light = lightAt ? Math.max(...lightAt(middle, 55 + down.status)) : 0;
+      return {
+        outline() {
+          if (light <= 0.05 || light > 0.6) return;
+          for (const dx of [-5, 0, 5]) for (const dy of [-5, 0, 5]) draw(darkCopy(name), dx, dy);
+        },
+        fill() { draw(light > 0.6 ? darkCopy(name) : img[name], 0, 0); },
+      };
+    };
+    const parts = [put(clock(), 612, (image, dx, dy) => ink.drawImage(image, 540 + dx, 30 + dy))];
     const left = marksLeft();
     for (let i = 0; i < left; i++) {
       const x = 34 + i * 15.7;
       const part = Math.min(1, left - i); // the last mark gets shorter as it drains
       if (left <= BATTERY.wrongPassword && !calm && now % 900 < 300) continue; // last try: blink
       const h = Math.round(54 * part);
-      ink.drawImage(img.tally, 0, 54 - h, 18, h, Math.round(x), 30 + 54 - h, 18, h);
+      parts.push(put("tally", 60, (image, dx, dy) => ink.drawImage(image, 0, 54 - h, 18, h, Math.round(x) + dx, 30 + 54 - h + dy, 18, h)));
     }
+    for (const part of parts) part.outline(); // all outlines first, so none covers its neighbour
+    for (const part of parts) part.fill();
   }
   function drawCatName() {
-    const k = 3, w = textWidth(CONFIG.catName, k), x = Math.round(414 - w / 2), y = 152;
-    text(ink, CONFIG.catName, x, y, k, GREY);
+    const k = 4, w = textWidth(CONFIG.catName, k), x = Math.round(414 - w / 2), y = 134;
+    text(ink, CONFIG.catName, x, y, k, DARK); // the password: must stay readable where the light fades
     for (let i = 0; i < 9; i++) ink.fillRect(438 + i * 4, 206 + i * 4 - (i > 5 ? 3 : 0), 4, 4); // little line to the cat
   }
   const wave = (x) => x < 290 ? 323 - 7 * Math.sin((x - 137) / 153 * Math.PI) : 322 + 52 * (1 - Math.cos(Math.min(1, (x - 290) / 200) * Math.PI)) / 2;
@@ -449,13 +582,14 @@
   }
   function drawStylus() {
     const p = s.stylus;
-    for (const g of [ctx, ink]) {
-      g.save();
-      g.beginPath(); g.rect(BOTTOM.x, BOTTOM.y, BOTTOM.w, BOTTOM.h); g.clip();
-      if (g === ink) g.globalCompositeOperation = "destination-out"; // the stylus covers the lines
-      g.drawImage(img.stylus, Math.round(p.x) - 11, Math.round(p.y) - 2); // the tip sits on the pointer
-      g.restore();
+    ink.save();
+    ink.beginPath(); ink.rect(BOTTOM.x, BOTTOM.y, BOTTOM.w, BOTTOM.h); ink.clip();
+    for (const [mode, alpha] of [["destination-out", 1], ["source-over", 250 / 255]]) { // cut out what it covers, then draw it; 250 = boils
+      ink.globalCompositeOperation = mode;
+      ink.globalAlpha = alpha;
+      ink.drawImage(img.stylus, Math.round(p.x) - 11, Math.round(p.y) - 2); // the tip sits on the pointer
     }
+    ink.restore();
   }
   function drawSpeech() {
     const p = s.speech;
@@ -536,8 +670,8 @@
     text(ink, CONFIG.endButton, Math.round((W - textWidth(CONFIG.endButton, 3)) / 2), b.y + 30, 3, YELLOW);
   }
 
-  // Light on the home and doodle screens (CONFIG.dither.light). Painted in smooth tones
-  // behind the tiles and onto the paper; the filter turns it into dots.
+  // Light on the touch screen, home and doodle only (CONFIG.dither.light). Painted in smooth
+  // tones behind the tiles; the filter turns it into dots.
   const CLEAR = "rgba(43,38,43,0)";
   function radial(x, y, r, stops) {
     const g = ctx.createRadialGradient(x, y, 0, x, y, r);
@@ -557,28 +691,24 @@
     if (kind === "pulse") {
       for (let i = 0; i < 3; i++) { // rings running out from behind the tile
         const p = (t / 4200 + i / 3) % 1, r = 120 + p * 560, w = 95;
-        ctx.globalAlpha = Math.min(1, p * 5) * Math.pow(1 - p, 0.8);
+        ctx.globalAlpha = Math.min(1, CONFIG.dither.lightStrength * Math.min(1, p * 5) * Math.pow(1 - p, 0.8));
         ctx.fillStyle = radial(spot.x, spot.y, r + w, [[0, CLEAR], [Math.max(0, r - w) / (r + w), CLEAR], [r / (r + w), "#B876C0"], [1, CLEAR]]);
         ctx.fillRect(0, BOTTOM.y, W, BOTTOM.h);
       }
     } else {
-      const r = (kind === "follow" ? 400 : 470) + breath * 14;
-      ctx.fillStyle = radial(spot.x, spot.y, r, kind === "follow" ? [[0, LILAC], [0.22, "#C77BD0"], [0.5, GREY], [1, CLEAR]] : [[0, LILAC], [0.35, "#C77BD0"], [0.6, GREY], [1, CLEAR]]);
+      const D = CONFIG.dither, size = D.lightEnd + breath * 14, dark = channels(DARK), colour = channels(TINTS[D.lightColour] || LILAC);
+      const steps = Array.from({ length: 17 }, (_, i) => [i / 16, `rgb(${mix(dark, colour, Math.min(1, D.lightStrength * falloff(i / 16 * size, D.lightStart, size, D.lightCurve))).map(Math.round)})`]);
+      ctx.globalCompositeOperation = "lighten";
+      ctx.fillStyle = radial(spot.x, spot.y, size, steps);
       ctx.fillRect(0, BOTTOM.y, W, BOTTOM.h);
     }
     ctx.restore();
-    if (kind === "follow") return; // only lights the touch screen
-    const cx = 361, cy = 356 + down.picture; // the paper glows into the dark screen around it
-    ctx.fillStyle = radial(cx, cy, 480 + breath * 10, [[0, GREY], [0.62, GREY], [1, CLEAR]]);
-    ctx.fillRect(0, 0, W, BOTTOM.y - 10);
   }
-  function lightPaper() {
-    const { kind, breath } = lightSource();
-    if (kind === "plain" || kind === "follow") return;
-    ctx.globalCompositeOperation = "multiply"; // darkens paper and pencil alike, so the lines stay readable
-    ctx.fillStyle = radial(361, 340 + down.picture, 430 + breath * 12, [[0, "#fff"], [0.3, "#fff"], [0.72, "#c4c4c4"], [1, "#808080"]]);
-    ctx.fillRect(57, 128 + down.picture, 608, 456);
-    ctx.globalCompositeOperation = "source-over";
+
+  // Which screens are lit in one colour only right now (for the filter)
+  function oneColour() {
+    const D = CONFIG.dither, on = showsDrawing(s.screen);
+    return { upper: on && ONE_COLOUR[D.drawColour] || 0, lower: on && !s.fade && D.light !== "plain" && ONE_COLOUR[D.lightColour] || 0 };
   }
 
   function drawConsole() {
@@ -587,7 +717,7 @@
     ctx.fillStyle = DARK;
     ctx.fillRect(0, 0, W, H);
     const panel = ctx.createLinearGradient(0, BOTTOM.y, 0, H - 10);
-    panel.addColorStop(0, "#373337");
+    panel.addColorStop(0, oneColour().lower ? DARK : "#373337");
     panel.addColorStop(1, DARK);
     ctx.fillStyle = panel;
     ctx.fillRect(0, BOTTOM.y - 5, W, H);
@@ -595,13 +725,17 @@
     let popup = null;
     if (s.screen === "home" || s.screen === "doodle") {
       drawLight();
-      moved(down.picture, () => { ctx.drawImage(img.paper, 57, 128); drawCatName(); });
-      lightPaper();
+      drawPaper();
+      moved(down.picture, drawCatName);
       ink.drawImage(s.screen === "home" ? img.ink_home : img.ink_doodle, 0, 640 + down.tiles);
       if (s.screen === "doodle") for (const [name, x] of [[CONFIG.tiles.trace, 208], [CONFIG.tiles.spy, 525]])
         text(ink, name, Math.round(x - textWidth(name, 2.4) / 2), 988 + down.tiles, 2.4, YELLOW); // 2.4: the widest that fits the tile
     }
-    if (s.screen === "lock") ctx.drawImage(img.lock, 0, down.hinge);
+    if (s.screen === "lock") {
+      ctx.drawImage(img.lock, 0, down.hinge);
+      drawGlow("lock", 0, down.hinge, 720, 640);
+      ctx.drawImage(img.lock, 360, 395, 140, 235, 360, 395 + down.hinge, 140, 235); // the keyhole stays dark
+    }
     if (s.screen === "password") {
       moved(down.picture, () => { ink.drawImage(img.ink_password, 0, 0); drawTyped(); });
       shiftInk({ x: 60, y: 200 + down.picture, w: 600, h: 250 }, 2 * shake(s.shakeAt, 420));
@@ -628,6 +762,7 @@
   }
   function drawGallery() {
     const big = { x: 49, y: 127 + down.picture, w: 622, h: 464 };
+    if (s.photo) drawGlow("photo_" + s.photo, big.x, big.y, big.w, big.h);
     if (s.photo) ctx.drawImage(img["photo_" + s.photo], big.x, big.y, big.w, big.h);
     outline(big, 4, YELLOW);
     PHOTOS.concat(REST).forEach((r, i) => {
@@ -648,9 +783,13 @@
       const t = (now - s.fade.at) / s.fade.ms;
       if (t >= 1) s.fade = null;
       else { // while fading, lines join the picture, so the new screen sharpens out of big pixels
+        const top = s.fade.lowerOnly ? BOTTOM.y - 5 : 0;
+        ctx.save();
+        ctx.beginPath(); ctx.rect(0, top, W, H); ctx.clip();
         ctx.drawImage(inkCanvas, 0, 0);
-        ink.clearRect(0, 0, W, H);
+        ink.clearRect(0, top, W, H);
         faded(1 - t, () => ctx.drawImage(s.fade.from, 0, 0, W, H));
+        ctx.restore();
       }
     }
     drawSpeech();
@@ -664,7 +803,7 @@
     draw();
     // With the light at the stylus, the upper screen stays evenly dotted: all light is below.
     const evenTo = CONFIG.dither.light === "follow" && INTERACTIVE.has(s.screen) ? place.y + (BOTTOM.y - 5) * place.unit : 0;
-    if (filter) filter.show(now, clueGlow(), calm, evenTo);
+    if (filter) filter.show(now, clueGlow(), calm, { evenTo, split: place.y + (BOTTOM.y - 5) * place.unit, ...oneColour() });
     else for (const c of [canvas, inkCanvas]) plain.drawImage(c, place.x, place.y, W * place.unit, H * place.unit);
     requestAnimationFrame(frame);
   }

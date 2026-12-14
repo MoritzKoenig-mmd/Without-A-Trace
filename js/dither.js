@@ -19,6 +19,8 @@ const Dither = (() => {
     uniform float softness;  // 0 = flat colour bands, 1 = dithered all the way
     uniform float shade;     // light falling over the whole screen, so flat colours dither too
     uniform float evenTo;    // inside the game, no light above this height (screen pixels), only even dots
+    uniform vec2 oneColour;  // upper and lower screen: light in this one palette colour (2 to 4), 0 = full palette
+    uniform float split;     // height of the line between the two screens, in screen pixels
     uniform float bleed;     // how far colours mix into the next big pixel
     uniform float boil;      // stop-motion jitter, in game pixels
     uniform float beat;      // counts up a few times per second
@@ -30,7 +32,8 @@ const Dither = (() => {
     uniform vec3 ramp[5];    // the colours shown on screen, dark to light
 
     float light(vec3 c) { return dot(c, vec3(0.299, 0.587, 0.114)); }
-    float bayer2(vec2 a) { a = floor(a); return fract(a.x / 2.0 + a.y * a.y * 0.75); }
+    // mod keeps the numbers small: far down a big window, large ones lose precision and leave stray dots
+    float bayer2(vec2 a) { a = mod(floor(a), 2.0); return fract(a.x / 2.0 + a.y * a.y * 0.75); }
     float bayer4(vec2 a) { return bayer2(0.5 * a) * 0.25 + bayer2(a); }
     float bayer8(vec2 a) { return bayer4(0.5 * a) * 0.25 + bayer2(a); }
     float pattern(vec2 a) { // every version is centred on 0.5
@@ -71,17 +74,32 @@ const Dither = (() => {
       vec2 mid = (grid + 0.5) * cell;
       vec2 uv = toGame(mid);
       float k = 0.0;
+      float lit = 0.0;   // one-colour light: share of dots that are on
+      float pink = 0.0;  // the same for the pink layer underneath (upper screen only)
+      float lamp = within(uv) ? (mid.y < split ? oneColour.x : oneColour.y) : 0.0;
       if (within(uv)) {
         bool still = texture2D(ink, uv).a > 0.99; // text and keys hold still, drawings boil
         vec2 at = still ? uv : toGame(mid + jitter(mid / unit) * unit);
-        vec3 sum = vec3(0.0);
+        vec3 sum = vec3(0.0), lines = vec3(0.0), light_ = vec3(0.0);
+        float covered = 0.0;
         for (int y = -1; y <= 1; y++)
           for (int x = -1; x <= 1; x++) {
             vec2 p = clamp(at + vec2(float(x), float(y)) * cell * bleed / frame.zw, 0.0, 0.9999);
             vec4 line = texture2D(ink, p);
-            sum += mix(texture2D(picture, p).rgb, line.rgb, step(0.5, line.a));
+            vec3 below = texture2D(picture, p).rgb;
+            float solid = step(0.5, line.a);
+            sum += mix(below, line.rgb, solid);
+            lines += line.rgb * solid;
+            light_ += below;
+            covered += solid;
           }
-        k = step_(sum / 9.0);
+        if (lamp < 0.5) k = step_(sum / 9.0);
+        else if (covered > 4.5) { k = step_(lines / covered); lamp = 0.0; } // text, tiles and stylus use the full palette
+        else {
+          float lo = light(art[0]), hi = light(lamp < 2.5 ? art[2] : lamp < 3.5 ? art[3] : art[4]);
+          lit = clamp((light(light_ / 9.0) - lo) / (hi - lo), 0.0, 1.0);
+          if (mid.y < split) { lit = light_.r / 9.0; pink = light_.g / 9.0; } // the drawing hands over amounts, not colours
+        }
       } else {
         // margins: the same dark gradient as the touch screen, rising away from the game
         vec2 away = max(max(frame.xy - mid, mid - frame.xy - frame.zw), 0.0) / unit;
@@ -101,7 +119,13 @@ const Dither = (() => {
 
       if (on > 0.5) k = floor(k + 0.5 + (pattern(grid) - 0.5) * softness);
       float low = floor(k);
-      gl_FragColor = vec4(mix(tone(low), tone(low + 1.0), k - low), 1.0);
+      vec3 shown = mix(tone(low), tone(low + 1.0), k - low);
+      if (lamp > 0.5) {
+        float dot_ = mix(0.5, pattern(grid), softness);
+        shown = mix(shown, tone(3.0), on > 0.5 ? step(dot_, pink) : pink);
+        shown = mix(shown, tone(lamp), on > 0.5 ? step(dot_, lit) : lit);
+      }
+      gl_FragColor = vec4(shown, 1.0);
     }`;
 
   // Tones in assets/ and in game.js. Change CONFIG.dither.ramp to recolour the screen, not this.
@@ -133,7 +157,7 @@ const Dither = (() => {
       gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([0, 0, 1, 0, 0, 1, 1, 1]), gl.STATIC_DRAW);
       gl.enableVertexAttribArray(0);
       gl.vertexAttribPointer(0, 2, gl.FLOAT, false, 0, 0);
-      for (const n of ["picture", "ink", "view", "frame", "unit", "cell", "softness", "shade", "evenTo", "bleed", "boil", "beat", "flare", "on", "matrix", "bias", "art", "ramp"]) at[n] = gl.getUniformLocation(program, n);
+      for (const n of ["picture", "ink", "view", "frame", "unit", "cell", "softness", "shade", "evenTo", "oneColour", "split", "bleed", "boil", "beat", "flare", "on", "matrix", "bias", "art", "ramp"]) at[n] = gl.getUniformLocation(program, n);
       layers.forEach((_, i) => {
         gl.activeTexture(gl.TEXTURE0 + i);
         gl.bindTexture(gl.TEXTURE_2D, gl.createTexture());
@@ -156,7 +180,7 @@ const Dither = (() => {
       gl.uniform1f(at.unit, p.unit);
     }
 
-    function show(ms, flare, calm, evenTo) { // evenTo: see the shader; 0 = light everywhere
+    function show(ms, flare, calm, { evenTo, split, upper, lower }) { // see the uniforms of the same names
       if (gl.isContextLost()) return;
       gl.uniform3fv(at.ramp, o.ramp.flatMap(rgb));
       gl.uniform1f(at.on, o.on ? 1 : 0);
@@ -165,6 +189,8 @@ const Dither = (() => {
       gl.uniform1f(at.softness, o.softness);
       gl.uniform1f(at.shade, o.on ? o.shade : 0);
       gl.uniform1f(at.evenTo, evenTo);
+      gl.uniform1f(at.split, split);
+      gl.uniform2f(at.oneColour, upper, lower);
       gl.uniform1f(at.bias, o.on ? o.bias : 0);
       gl.uniform1f(at.bleed, o.bleed);
       gl.uniform1f(at.beat, calm ? 0 : Math.floor(ms / 1000 * o.beatsPerSecond) % 600);

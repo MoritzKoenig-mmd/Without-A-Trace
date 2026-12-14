@@ -8,19 +8,55 @@
   const KEY = "without-a-trace.dither";
   const DEFAULTS = JSON.stringify(D);
 
-  // id, label, min, max, step, explanation (also used as comment in the copied settings)
-  const SLIDERS = [
-    ["cell", "Pixel size", 1, 10, 0.5, "size of one big pixel, in game pixels (the game is 720 wide)"],
-    ["softness", "Softness", 0, 1, 0.05, "0 = flat colour bands, 1 = dithered all the way"],
-    ["shade", "Dots on flat areas", 0, 2.5, 0.05, "light over the whole screen: higher = more dots on flat areas"],
-    ["bias", "Dark / light", -1, 1, 0.05, "moves everything towards dark (-) or light (+)"],
-    ["bleed", "Edge break-up", 0, 1, 0.02, "how much line and text edges break up into dots"],
-    ["boil", "Jitter", 0, 8, 0.1, "hand-redrawn jitter of lines and pictures, 0 = still"],
-    ["beatsPerSecond", "Jitter speed", 1, 15, 1, 'how often the drawing is "redrawn"'],
-  ];
-  const LIGHTS = ["plain", "lamp", "follow", "pulse"];
-  const LIGHT_NOTE = 'light on the home and doodle screens: "plain", "lamp", "follow" (stylus, touch screen only) or "pulse"';
-  const MATRIX_NOTE = "dot pattern: 2 = coarse checkerboard, 4 = classic, 8 = finest steps";
+  // Every control: [id, label, explanation, then min, max, step for a slider or a list for buttons].
+  // The explanation is also the comment in the copied settings.
+  const GROUPS = {
+    "Drawing light (upper screen)": [
+      ["drawCorners", "Corner roundness", "corners of the light: 0 = square, 100 = oval", 0, 100, 5],
+      ["drawColour", "Colour", '"yellow", "pink" or "grey" = fades in that one colour, "palette" = through all colours', ["yellow", "pink", "grey", "palette"]],
+      ["drawStrength", "Brightness", "brightness in the middle", 0, 1.5, 0.05],
+      ["drawStart", "Fade starts at %", "where the fade begins: 0 = middle, 100 = the paper's edge", 0, 150, 5],
+      ["drawEnd", "Fade ends at %", "where the light is gone: 100 = the paper's edge", 50, 250, 5],
+      ["drawCurve", "Fade curve", "shape of the fade: 1 = even, higher = drops quickly, lower = holds on longer", 0.2, 4, 0.05],
+    ],
+    "Size of the drawing light": [
+      ["drawSize", "Whole light %", "size of the whole light, yellow and pink, in percent", 30, 400, 5],
+      ["drawTop", "Reach up %", "how far it reaches up, in percent", 30, 400, 5],
+      ["drawBottom", "Reach down %", "how far it reaches down, in percent", 30, 400, 5],
+      ["drawLeft", "Reach left %", "how far it reaches left, in percent", 30, 400, 5],
+      ["drawRight", "Reach right %", "how far it reaches right, in percent", 30, 400, 5],
+    ],
+    "Pink in the drawing light": [
+      ["pinkStrength", "Brightness", "pink under the drawing's light, 0 = no pink", 0, 1.5, 0.05],
+      ["pinkStart", "Fade starts at %", "where the pink begins to fade: 0 = middle, 100 = the paper's edge", 0, 150, 5],
+      ["pinkEnd", "Fade ends at %", "where the pink is gone: 100 = the paper's edge", 50, 300, 5],
+      ["pinkCurve", "Fade curve", "shape of the pink's fade: 1 = even, higher = drops quickly, lower = holds on longer", 0.2, 4, 0.05],
+    ],
+    "Lower screen light": [
+      ["light", "Light", '"plain" = none, "lamp" = behind the tiles, "follow" = at the stylus, "pulse" = rings', ["plain", "lamp", "follow", "pulse"]],
+      ["lightColour", "Colour", '"yellow", "pink" or "grey" = fades in that one colour, "palette" = through all colours', ["yellow", "pink", "grey", "palette"]],
+      ["lightStrength", "Brightness", "brightness at its centre", 0, 1.5, 0.05],
+      ["lightStart", "Fade starts at", "where the fade begins, in game pixels from its centre (lamp and follow)", 0, 400, 10],
+      ["lightEnd", "Fade ends at", "where the light is gone, in game pixels from its centre (lamp and follow)", 100, 900, 10],
+      ["lightCurve", "Fade curve", "shape of the fade: 1 = even, higher = drops quickly, lower = holds on longer", 0.2, 4, 0.05],
+    ],
+    "Glow around padlock and photos": [
+      ["glow", "Strength", "0 = none", 0, 2, 0.05],
+      ["glowSize", "Size", "how far it reaches", 10, 120, 5],
+      ["glowColour", "Colour", '"own" = the picture\'s colours, or "yellow", "pink", "grey"', ["own", "yellow", "pink", "grey"]],
+      ["glowMotion", "Movement (upper screen)", '"still", "breathe" or "flicker"', ["still", "breathe", "flicker"]],
+    ],
+    "Dithering": [
+      ["cell", "Pixel size", "size of one big pixel, in game pixels (the game is 720 wide)", 1, 10, 0.5],
+      ["matrix", "Dot pattern", "dot pattern: 2 = coarse checkerboard, 4 = classic, 8 = finest steps", [2, 4, 8], (n) => `${n} x ${n}`],
+      ["softness", "Softness", "0 = flat colour bands, 1 = dithered all the way", 0, 1, 0.05],
+      ["shade", "Dots on flat areas", "light over the whole screen: higher = more dots on flat areas", 0, 2.5, 0.05],
+      ["bias", "Dark / light", "moves everything towards dark (-) or light (+)", -1, 1, 0.05],
+      ["bleed", "Edge break-up", "how much line and text edges break up into dots", 0, 1, 0.02],
+      ["boil", "Jitter", "hand-redrawn jitter of lines and pictures, 0 = still", 0, 8, 0.1],
+      ["beatsPerSecond", "Jitter speed", 'how often the drawing is "redrawn"', 1, 15, 1],
+    ],
+  };
   const SCREENS = [["home", "home"], ["coco", "coco talks"], ["doodle", "doodle app"], ["lock", "padlock"], ["password", "password"],
     ["gallery", "gallery"], ["bird", "bird photo"], ["glitch", "glitch"], ["case", "stickers"], ["end", "end"]];
 
@@ -41,22 +77,23 @@
   const refresh = []; // functions that bring the controls in line with CONFIG.dither
   const update = () => { refresh.forEach((f) => f()); store(); };
 
-  const sliders = SLIDERS.map(([id, name, min, max, step, title]) => {
+  function slider([id, name, title, min, max, step]) {
     const value = el("output");
     const input = el("input", { type: "range", min, max, step });
     input.addEventListener("input", () => { D[id] = Number(input.value); update(); });
     refresh.push(() => { input.value = D[id]; value.textContent = D[id]; });
     return el("label", { className: "row", title }, el("span", { textContent: name }), value, input);
-  });
-
-  const choice = (id, title, options, name = String) => el("div", { className: "choice", title }, ...options.map((v) => {
-    const b = el("button", { type: "button", textContent: name(v) });
-    b.addEventListener("click", () => { D[id] = v; update(); });
-    refresh.push(() => b.setAttribute("aria-pressed", D[id] === v));
-    return b;
-  }));
-  const matrix = choice("matrix", MATRIX_NOTE, [2, 4, 8], (n) => `${n} x ${n}`);
-  const light = choice("light", LIGHT_NOTE, LIGHTS);
+  }
+  function buttons([id, name, title, options, show = String]) {
+    return el("div", { className: "row", title }, el("span", { textContent: name }), el("div", { className: "choice" }, ...options.map((v) => {
+      const b = el("button", { type: "button", textContent: show(v) });
+      b.addEventListener("click", () => { D[id] = v; update(); });
+      refresh.push(() => b.setAttribute("aria-pressed", D[id] === v));
+      return b;
+    })));
+  }
+  const groups = Object.entries(GROUPS).flatMap(([title, controls]) =>
+    [el("h2", { textContent: title }), ...controls.map((c) => Array.isArray(c[3]) ? buttons(c) : slider(c))]);
 
   const colours = el("div", { className: "colours", title: "colours, dark to light" }, ...D.ramp.map((_, i) => {
     const c = el("input", { type: "color", ariaLabel: `Colour ${i + 1} of 5, dark to light` });
@@ -81,11 +118,7 @@
 
   function settings() {
     const lines = [["on", true, ""]];
-    for (const [id, , , , , note] of SLIDERS) {
-      lines.push([id, D[id], note]);
-      if (id === "cell") lines.push(["matrix", D.matrix, MATRIX_NOTE]);
-    }
-    lines.push(["light", `"${D.light}"`, LIGHT_NOTE]);
+    for (const [id, , note] of Object.values(GROUPS).flat()) lines.push([id, typeof D[id] === "string" ? `"${D[id]}"` : D[id], note]);
     lines.push(["ramp", D.ramp, "colours, dark to light"]);
     return `  dither: {\n${lines.map(([k, v, note]) => `    ${k}: ${Array.isArray(v) ? `[${v.map((c) => `"${c}"`).join(", ")}]` : v},${note ? " // " + note : ""}`).join("\n")}\n  },`;
   }
@@ -104,9 +137,7 @@
   const close = el("button", { type: "button", textContent: "close" });
   const panel = el("aside", { id: "dev", hidden: true, ariaLabel: "Dither settings" },
     el("header", {}, el("strong", { textContent: "dither" }), fps, close),
-    el("div", { className: "row" }, el("span", { textContent: "Light (home and doodle)" }), light),
-    ...sliders,
-    el("div", { className: "row" }, el("span", { textContent: "Dot pattern" }), matrix),
+    ...groups,
     el("div", { className: "row" }, el("span", { textContent: "Colours" }), colours),
     el("div", { className: "actions" }, compare, reset, copy), out,
     el("div", { className: "row" }, el("span", { textContent: "Go to screen" }), jumps));
