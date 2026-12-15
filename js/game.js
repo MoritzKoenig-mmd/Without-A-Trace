@@ -261,7 +261,13 @@
       taps: { avatar: 0, camera: 0 }, // which of Coco's answers comes next, per tile
       scroll: { files: 0, gallery: 0 }, drag: null, fling: 0, // the file list and the gallery: how far each is scrolled, a finger dragging, the glide after
     };
-    s.after = { at: now + T.title, run: () => { go("closed", 1100); s.locked = false; } };
+    s.after = { at: now + T.title, run: () => { // the closed console: Coco sees the ripped stickers before opening it
+      go("closed", 1100);
+      s.after = { at: now + 1100 + T.lookAtStickers, run: () => {
+        foundClue();
+        s.after = { at: now + 700, run: () => say(CONFIG.coco.stickers, { blocking: true, then: () => { s.locked = false; } }) };
+      } };
+    } };
   }
 
   const BATTERY = CONFIG.battery;
@@ -507,10 +513,7 @@
     s.locked = true;
     ink.clearRect(0, 0, W, H); // drop the hint so it doesn't ghost through the reveal
     go("case", 1100);
-    s.after = { at: now + 1100 + T.lookAtStickers, run: () => {
-      foundClue();
-      s.after = { at: now + 700, run: () => say(CONFIG.coco.stickers, { blocking: true, then: end }) };
-    } };
+    s.after = { at: now + 1100 + T.lookAtStickers, run: end }; // the stickers were seen at the start
   }
   function end() {
     go("end", 1400);

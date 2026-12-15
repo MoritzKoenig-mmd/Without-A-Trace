@@ -84,7 +84,7 @@ const CONFIG = {
 
   // DRAFT: Coco's lines. Each entry is one speech box.
   coco: {
-    start: ["vivi removed the stickers...", "i hope you don't mind, vivi.", "i wonder what i could do tonight."],
+    start: ["i hope you don't mind, vivi.", "i wonder what i could do tonight."],
     leaveTrace: ["no! then vivi will know i was here."],
     modify: ["no! then vivi will know i was here."], // the "modify" button under the file list
     avatar: [["not right now."], ["i've already been here before."]], // the avatar tile on home: one answer per tap, taking turns
