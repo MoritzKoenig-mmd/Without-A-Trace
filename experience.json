@@ -1,0 +1,8 @@
+{
+  "schemaVersion": 1,
+  "title": "Without a Trace",
+  "description": "Explore la console de Vivi à la nuit tombée. À toi de choisir si tu laisses une trace ou si tu observes en secret.",
+  "icon": "./icon.png",
+  "previewImage": "./preview.webp",
+  "language": "en"
+}

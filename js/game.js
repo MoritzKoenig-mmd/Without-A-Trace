@@ -23,7 +23,8 @@
   const spoken = document.getElementById("spoken");
   const calm = matchMedia("(prefers-reduced-motion: reduce)").matches;
   const T = CONFIG.time;
-  const PASSWORD = CONFIG.catName.trim().toLowerCase();
+  const tidy = (w) => w.trim().replace(/\s+/g, " ").toLowerCase(); // capitals and extra spaces do not matter
+  const PASSWORD = tidy(CONFIG.catName);
 
   // ---------------------------------------------------------------- assets
   const img = {};
@@ -140,10 +141,29 @@
   const mix = (a, b, t) => a.map((v, i) => v + (b[i] - v) * t);
   const PAPER = { x: 57, y: 128 };
   const showsDrawing = (screen) => screen === "home" || screen === "doodle";
+  const lit = (screen) => INTERACTIVE.has(screen) && screen !== "lock"; // the upper screen's pool of light: on every screen but the lock, which shows its picture plain
 
   // The drawing: a pool of light with the pencil lines on top. Painted small and enlarged, which keeps it smooth.
   const [pool, poolg] = buffer(90, 102);
-  let pencil = null;
+  let pencil = null, wallShade = null;
+  let wallArea = null; // where the home wallpaper and its light are this frame, for the light's own gradient in the filter
+  // The wallpaper as the same kind of filter: its own light parts let the pool through, its dark parts hold it back.
+  function wallpaperShade() {
+    if (wallShade && wallShade.made === CONFIG.wallpaper) return wallShade.c;
+    const pic = img[CONFIG.wallpaper], { width: w, height: h } = img.paper, [c, g] = buffer(w, h);
+    const scale = Math.max(w / pic.width, h / pic.height), cw = w / scale, ch = h / scale; // fill it, cropping the overflow
+    g.drawImage(pic, (pic.width - cw) / 2, (pic.height - ch) / 2, cw, ch, 0, 0, w, h);
+    const data = g.getImageData(0, 0, w, h), px = data.data;
+    let lo = 255, hi = 0;
+    for (let i = 0; i < px.length; i += 4) { const b = brightness(px[i], px[i + 1], px[i + 2]); lo = Math.min(lo, b); hi = Math.max(hi, b); }
+    for (let i = 0; i < px.length; i += 4) { // brightened like paper, so the light shines through all of it
+      const v = (brightness(px[i], px[i + 1], px[i + 2]) - lo) / Math.max(1, hi - lo);
+      px[i] = px[i + 1] = px[i + 2] = 255 * (0.2 + 0.8 * Math.pow(v, CONFIG.wallpaperShine));
+    }
+    g.putImageData(data, 0, 0);
+    wallShade = { made: CONFIG.wallpaper, c };
+    return c;
+  }
   function pencilOnly() { // paper.png as a filter: paper = white, pencil = black
     if (pencil) return pencil;
     const { width: w, height: h } = img.paper, [c, g] = buffer(w, h);
@@ -170,7 +190,7 @@
       ];
     };
   }
-  function drawPaper() {
+  function drawPaper(bare = false) { // bare: the light alone, with no drawing or wallpaper in it
     const D = CONFIG.dither, lightAt = drawingLight();
     const amounts = filter && ONE_COLOUR[D.drawColour]; // the filter makes the colours: red = main light, green = pink
     const dark = channels(DARK), colour = channels(TINTS[D.drawColour] || YELLOW);
@@ -183,8 +203,16 @@
     ctx.save();
     ctx.beginPath(); ctx.rect(0, 0, W, BOTTOM.y - 5); ctx.clip(); // the touch screen has its own light
     ctx.drawImage(pool, 0, 0, pool.width * CELL, pool.height * CELL);
+    if (bare) { // the light alone takes the wallpaper light's colours, all but the photo shown on it
+      const photo = (s.screen === "files" && s.file) || (s.screen === "gallery" && s.photo) ? BIG_PHOTO() : { x: 0, y: 0, w: 0, h: 0 };
+      wallArea = { photo, light: { x: 0, y: 0, w: W, h: BOTTOM.y - 5 } };
+      ctx.restore();
+      return;
+    }
     ctx.globalCompositeOperation = "multiply";
-    ctx.drawImage(pencilOnly(), PAPER.x, PAPER.y + down.picture);
+    const wall = s.screen === "home" && CONFIG.wallpaper;
+    ctx.drawImage(wall ? wallpaperShade() : pencilOnly(), PAPER.x, PAPER.y + down.picture);
+    if (wall) wallArea = { photo: { x: PAPER.x, y: PAPER.y + down.picture, w: img.paper.width, h: img.paper.height }, light: { x: 0, y: 0, w: W, h: BOTTOM.y - 5 } };
     ctx.restore();
   }
 
@@ -221,25 +249,39 @@
 
   function reset() {
     s = {
-      screen: "home", since: now,
+      screen: "title", since: now, // the night opens like it ends, in reverse: title, closed console, then it opens
       seen: new Set(["home"]), // each new screen uses up one battery mark
       typed: "", typedAt: 0, wrong: 0, shakeAt: -1e9,
       pressed: null, held: false, repeatAt: 0, layer: "letters", shift: false,
       file: null, // the picture opened from the file list
-      photo: null, refuse: null, clueAt: -1e9,
-      speech: null, after: null, locked: false,
+      photo: null, refuse: null, clueAt: -1e9, viewed: new Set(), // viewed: the photos opened behind the password
+      speech: null, after: null, locked: true, flashAt: null,
       stylus: { x: 465, y: 1006 + down.tiles, tx: 465, ty: 1006 + down.tiles },
       fade: null, litAt: now,
+      taps: { avatar: 0, camera: 0 }, // which of Coco's answers comes next, per tile
+      scroll: { files: 0, gallery: 0 }, drag: null, fling: 0, // the file list and the gallery: how far each is scrolled, a finger dragging, the glide after
     };
-    say(CONFIG.coco.start);
+    s.after = { at: now + T.title, run: () => { // the closed console: Coco sees the ripped stickers before opening it
+      go("closed", 1100);
+      s.after = { at: now + 1100 + T.lookAtStickers, run: () => {
+        foundClue();
+        s.after = { at: now + 700, run: () => say(CONFIG.coco.stickers, { blocking: true, then: () => { s.locked = false; } }) };
+      } };
+    } };
   }
 
   const BATTERY = CONFIG.battery;
+  const DRAIN_MS = 3500; // how long the battery takes to run low on the pigeon
   function marksLeft() {
+    if (s.drained) return 0; // the pigeon's ending empties it
+    if (s.drainFrom) { // the pigeon is open: the battery runs low while Coco talks, then blinks
+      const { at, left } = s.drainFrom, t = Math.min(1, (now - at) / DRAIN_MS), low = Math.min(left, 0.2);
+      return left + (low - left) * t * (2 - t);
+    }
     // Screens alone never empty the battery: one try is always left. The padlock and the gallery are free.
     const opened = ["doodle", "files", "password"].filter((n) => s.seen.has(n)).length;
     const atPassword = Math.max(BATTERY.wrongPassword, BATTERY.full - opened * BATTERY.newScreen);
-    return Math.max(0, atPassword - s.wrong * BATTERY.wrongPassword);
+    return Math.max(0, atPassword - s.wrong * BATTERY.wrongPassword - s.viewed.size * BATTERY.newPhoto);
   }
   const clock = () => s.seen.has("lock") ? "clock_2035" : s.seen.has("doodle") ? "clock_2034" : "clock_2033";
 
@@ -251,10 +293,11 @@
   }
   function go(screen, fadeMs = 280) {
     s.fade = { from: snapshot(), at: now, ms: fadeMs, lowerOnly: showsDrawing(s.screen) || showsDrawing(screen) };
-    if (!showsDrawing(s.screen)) s.litAt = now;
+    if (!lit(s.screen)) s.litAt = now;
     s.screen = screen;
     s.since = now;
     s.pressed = null;
+    s.fling = 0;
     s.seen.add(screen);
   }
 
@@ -299,19 +342,17 @@
     trace: { x: 50, y: 828, w: 312, h: 244 },
     spy: { x: 364, y: 828, w: 312, h: 244 },
   };
-  const PHOTOS_BASE = [
-    { name: "bird", x: 81, y: 719, w: 275, h: 206 },
-    { name: "flowers", x: 366, y: 719, w: 275, h: 206 },
-    { name: "forest", x: 81, y: 956, w: 275, h: 206 },
-    { name: "portrait", x: 366, y: 956, w: 275, h: 206 },
-  ];
-  const REST_BASE = [ // photos cut off by the screen edge: visible, not openable
-    { x: 81, y: 1193, w: 275, h: 77 }, { x: 366, y: 1193, w: 275, h: 77 },
-  ];
+  // The gallery grid, before it grows with the screen: two columns, one row every 237.
+  const PHOTOS_BASE = CONFIG.gallery.map((name, i) => ({ name, x: i % 2 ? 366 : 81, y: 719 + Math.floor(i / 2) * 237, w: 275, h: 206 }));
   const END_BUTTON = { x: 190, y: 680, w: 340, h: 110 };
-  const ROW_LINES = [640, 732, 843, 954, 1065, 1176, 1270]; // file list: edges of the rows
+  // "back" on every screen after home, at the left of the lower screen: at its top or bottom (CONFIG.backButton).
+  const BAR = 96; // room kept free for it
+  const BACK_KEY = { x: 20, y: 660, w: 190, h: 76 };
+  const BACK_TO = { doodle: "home", files: "doodle", lock: "files", password: "files", gallery: "files" };
+  const ROW_H = 118; // file list: one row, before it grows with the screen
+  const MODIFY = { w: 230, h: 78 }; // the "modify" button under the list, x and y set by arrange()
   const LIST = { left: 64, icon: 76, name: 195, lock: 626, bar: { x: 22, y: 8, w: 27, h: 111 } };
-  let TILE, PHOTOS, REST, FILES;
+  let TILE, PHOTOS, FILES;
 
   function arrange(height) {
     H = height;
@@ -324,14 +365,23 @@
     BOTTOM.y = 640 + down.hinge;
     BOTTOM.h = H - 10 - BOTTOM.y;
     END_BUTTON.y = 680 + down.middle;
+    const atBottom = CONFIG.backButton === "bottom", lift = Math.round(extra * 0.14); // lift: clear of the home bar
+    BACK_KEY.y = atBottom ? H - 10 - 20 - lift - BACK_KEY.h : BOTTOM.y + 20;
+    LIST.top = atBottom ? BOTTOM.y : BOTTOM.y + BAR; // what the list and the grid may use
+    LIST.end = atBottom ? BACK_KEY.y - 20 : H - 10;
     TILE = Object.fromEntries(Object.entries(TILE_BASE).map(([n, r]) => [n, { ...r, y: r.y + down.tiles }]));
-    const grow = BOTTOM.h / 630; // the photo grid grows with the touch screen
-    const bigger = (r) => ({ ...r, x: Math.round(361 + (r.x - 361) * grow), y: Math.round(BOTTOM.y + (r.y - 640) * grow), w: Math.round(r.w * grow), h: Math.round(r.h * grow) });
+    const grow = (atBottom ? LIST.end - BOTTOM.y : BOTTOM.h) / 630; // the photo grid grows with the touch screen
+    const clear = atBottom ? 0 : Math.max(0, BAR + 8 - Math.round(79 * grow)); // moves the grid down, clear of "back"
+    const bigger = (r) => ({ ...r, x: Math.round(361 + (r.x - 361) * grow), y: Math.round(BOTTOM.y + clear + (r.y - 640) * grow), w: Math.round(r.w * grow), h: Math.round(r.h * grow) });
     PHOTOS = PHOTOS_BASE.map(bigger);
-    REST = REST_BASE.map(bigger);
-    const line = ROW_LINES.map((y) => Math.round(BOTTOM.y + (y - 640) * grow)); // the rows grow with it too
-    FILES = CONFIG.files.slice(0, 6).map((f, i) => ({ ...f, x: LIST.left, y: line[i], w: 710 - LIST.left, h: line[i + 1] - line[i] }));
-    Keyboard.place(Math.round(extra * 0.86), down.hinge + Math.round(extra * 0.05)); // keys stay clear of the home bar
+    const rows = (LIST.end - LIST.top) / 630; // the rows share what "back" leaves free
+    const rowH = Math.round(ROW_H * rows);
+    FILES = CONFIG.files.map((f, i) => ({ ...f, x: LIST.left, y: LIST.top + i * rowH, w: 710 - LIST.left, h: rowH }));
+    MODIFY.x = Math.round((W - MODIFY.w) / 2);
+    MODIFY.y = LIST.end - MODIFY.h - 6;
+    // Keys stay clear of the home bar; with "back" at the bottom they move up to leave it room.
+    Keyboard.place(Math.round(extra * 0.86) - (atBottom ? BAR : 0), BACK_KEY.y - 660);
+    if (s) for (const n in s.scroll) scrollBy(0, n); // still in reach after the screen changed size
     for (const c of [canvas, inkCanvas]) { c.width = W; c.height = H; } // this also resets the settings below
     ctx.imageSmoothingEnabled = true; // pictures are smooth; only the filter makes pixels
     ink.imageSmoothingEnabled = false;
@@ -342,10 +392,22 @@
     for (const g of [ctx, ink]) g.restore();
   }
 
+  function answer(tile) { const lines = CONFIG.coco[tile]; say(lines[s.taps[tile]++ % lines.length]); } // Coco's lines for a shut tile, taking turns
   function refuse(rect) { s.refuse = { rect, at: now }; Sound.nothing(); }
 
+  function back() { // one step back, to the screen this one was opened from
+    const to = BACK_TO[s.screen];
+    if (!to) return;
+    Sound.back();
+    s.speech = null;
+    s.typed = "";
+    s.file = null;
+    s.photo = null;
+    go(to);
+  }
+
   function press(key, held = false) {
-    if (key.k === "close") { Sound.tap(); go("doodle"); return; }
+    if (key.k === "close") { back(); return; }
     if (s.screen === "lock") { s.speech = null; go("password"); }
     s.pressed = { key, at: now, upper: s.shift };
     s.held = held;
@@ -369,7 +431,7 @@
   }
   function submit() {
     if (!s.typed) { Sound.nothing(); return; }
-    if (s.typed.trim().toLowerCase() === PASSWORD) { // capitals do not matter
+    if (tidy(s.typed) === PASSWORD) {
       Sound.unlock();
       s.speech = null;
       go("gallery");
@@ -381,17 +443,12 @@
     Sound.wrong();
     const left = marksLeft(), lines = CONFIG.coco.wrong;
     if (left <= 0) batteryEmpty();
-    else if (left <= BATTERY.wrongPassword) say(CONFIG.coco.batteryLow);
     else say(lines[Math.min(s.wrong, lines.length) - 1]);
   }
-  function batteryEmpty() {
+  function batteryEmpty() { // no battery left: the screen melts away, then Coco closes the console
     s.speech = null;
-    Sound.off();
-    s.screen = "dead";
-    s.since = now;
-    s.shot = snapshot();
     s.locked = true;
-    s.after = { at: now + 1300, run: () => say(CONFIG.coco.batteryEmpty, { blocking: true, then: end }) };
+    startGlitch();
   }
   function restPen() { // only the tip shows at the bottom edge, so the keyboard is free
     const p = s.stylus;
@@ -404,6 +461,7 @@
     Sound.tap();
     if (row.kind === "picture") { s.file = row.photo; return; }
     s.speech = null;
+    if (s.seen.has("gallery")) return go("gallery"); // already unlocked
     restPen();
     if (s.seen.has("password")) return go("password");
     const first = !s.seen.has("lock");
@@ -412,11 +470,20 @@
   }
   function openPhoto(p) {
     s.photo = p.name;
-    if (p.name !== "bird") { Sound.tap(); return; }
-    s.locked = true; // from here the night runs on by itself
-    foundClue();
+    Sound.tap();
+    if (s.viewed.has(p.name)) return;
+    s.viewed.add(p.name); // each new photo uses battery
+    const pigeon = p.name === "bird", dying = pigeon || marksLeft() <= 0;
     s.speech = null;
-    s.after = { at: now + 900, run: () => say(CONFIG.coco.bird, { blocking: true, then: startGlitch }) };
+    if (dying) s.locked = true; // from here the night runs on by itself
+    if (pigeon) { // after Coco's lines the battery gives out and the night ends
+      foundClue();
+      s.drainFrom = { at: now, left: marksLeft() };
+      s.after = { at: now + 900, run: () => say(CONFIG.coco.bird, { blocking: true, then: () => {
+        s.drained = true; // the last mark goes out, then the screen melts
+        s.after = { at: now + 1200, run: batteryEmpty };
+      } }) };
+    } else if (dying) s.after = { at: now + 900, run: batteryEmpty };
   }
   function foundClue() { s.clueAt = now; Sound.clue(); }
   function startGlitch() {
@@ -425,17 +492,28 @@
     s.screen = "glitch";
     s.since = now;
     Sound.glitch(T.glitch / 1000);
-    s.after = { at: now + T.glitch, run: () => { s.screen = "black"; s.since = now; s.locked = false; } };
+    s.after = { at: now + T.glitch, run: () => { // the screen is dead: Coco puts the console back
+      s.screen = "black"; s.since = now;
+      s.after = { at: now + 1500, run: closeConsole }; // no words: the empty battery said it
+    } };
+  }
+  // Opening: the lid folds up towards its hinge, showing the lit screens underneath, while their soft
+  // light rises from the hinge into the dark room and dies down again.
+  const FLASH_PEAK = 0.55; // share of the opening before the light is at its brightest
+  function openConsole() {
+    Sound.open(FLASH_PEAK * T.flash / 1000); // the chime when the light is brightest
+    s.locked = true;
+    go("home");
+    s.fade = null; // the lid and the room cover the change
+    s.flashAt = now;
+    s.after = { at: now + T.flash, run: () => { s.locked = false; say(CONFIG.coco.start); } };
   }
   function closeConsole() {
     Sound.close();
     s.locked = true;
     ink.clearRect(0, 0, W, H); // drop the hint so it doesn't ghost through the reveal
     go("case", 1100);
-    s.after = { at: now + 1100 + T.lookAtStickers, run: () => {
-      foundClue();
-      s.after = { at: now + 700, run: () => say(CONFIG.coco.stickers, { blocking: true, then: end }) };
-    } };
+    s.after = { at: now + 1100 + T.lookAtStickers, run: end }; // the stickers were seen at the start
   }
   function end() {
     go("end", 1400);
@@ -445,15 +523,18 @@
 
   function tap(p) {
     const typing = (s.screen === "lock" || s.screen === "password") && p.y >= BOTTOM.y;
-    if (!typing && tapSpeech()) return; // Coco's box never blocks the keyboard
+    const leaving = !s.locked && BACK_TO[s.screen] && inside(p, BACK_KEY);
+    if (!typing && !leaving && tapSpeech()) return; // Coco's box never blocks the keyboard or "back"
     if (s.locked) return;
+    if (leaving && !typing) return back();
     if (s.screen === "black") return closeConsole();
+    if (s.screen === "closed") return openConsole();
     if (s.screen === "end") { if (inside(p, END_BUTTON)) { Sound.tap(); restart(); } return; }
     if (p.y < BOTTOM.y) return; // only the lower screen is a touch screen
     if (s.screen === "home") {
       if (inside(p, TILE.draw)) { Sound.tap(); s.speech = null; go("doodle"); }
-      else if (inside(p, TILE.left)) refuse(TILE.left);
-      else if (inside(p, TILE.right)) refuse(TILE.right);
+      else if (inside(p, TILE.left)) { refuse(TILE.left); answer("avatar"); }
+      else if (inside(p, TILE.right)) { refuse(TILE.right); answer("camera"); }
     } else if (s.screen === "doodle") {
       if (inside(p, TILE.trace)) { refuse(TILE.trace); say(CONFIG.coco.leaveTrace); }
       else if (inside(p, TILE.spy)) {
@@ -463,21 +544,24 @@
         go("files");
       }
     } else if (s.screen === "files") {
-      const row = FILES.find((r) => inside(p, r));
+      if (inside(p, MODIFY)) { refuse(MODIFY); say(CONFIG.coco.modify); return; }
+      const v = scrollView();
+      if (p.y < v.top || p.y > v.end) return; // outside the list's window
+      const row = FILES.find((r) => inside({ x: p.x, y: p.y + s.scroll.files }, r));
       if (row) openFile(row);
     } else if (s.screen === "lock" || s.screen === "password") {
       const key = Keyboard.find(p, s.layer);
       if (key) press(key, true);
     } else if (s.screen === "gallery") {
-      const photo = PHOTOS.find((r) => inside(p, r)), rest = REST.find((r) => inside(p, r));
+      if (p.y < LIST.top || p.y > LIST.end) return; // above or below the grid's window
+      const photo = PHOTOS.find((r) => inside({ x: p.x, y: p.y + s.scroll.gallery }, r));
       if (photo) openPhoto(photo);
-      else if (rest) refuse(rest);
     }
   }
   function restart() {
     const from = snapshot();
     reset();
-    s.fade = { from, at: now, ms: 600, lowerOnly: true };
+    s.fade = { from, at: now, ms: 600, lowerOnly: false };
   }
 
   // ---------------------------------------------------------------- drawing
@@ -493,9 +577,25 @@
     g.fillRect(0, 0, c.width, c.height);
     return (darkCopies[name] = c);
   }
+  // The battery's outline around the marks: a rounded box with a little knob on the right, in the marks' yellow.
+  const BATTERY_CASE = { x: 22, y: 24, w: 96, h: 66 };
+  function batteryCase() {
+    if (img.battery_case) return;
+    const { w, h } = BATTERY_CASE, [c, g] = buffer(w, h), line = 5, body = w - 10, r = 10;
+    g.strokeStyle = YELLOW;
+    g.lineWidth = line;
+    g.beginPath();
+    g.roundRect(line / 2, line / 2, body - line, h - line, r);
+    g.stroke();
+    g.fillStyle = YELLOW;
+    g.beginPath();
+    g.roundRect(body - 2, h / 2 - 12, 12, 24, [0, 5, 5, 0]); // the knob
+    g.fill();
+    img.battery_case = c;
+  }
   function drawStatus() {
     // Yellow on dark. Where the drawing's light shines behind it: with a dark outline, on bright light all dark.
-    const lightAt = showsDrawing(s.screen) && drawingLight();
+    const lightAt = lit(s.screen) && drawingLight();
     const put = (name, middle, draw) => {
       const light = lightAt ? Math.max(...lightAt(middle, 55 + down.status)) : 0;
       return {
@@ -507,25 +607,22 @@
       };
     };
     const parts = [put(clock(), 612, (image, dx, dy) => ink.drawImage(image, 540 + dx, 30 + dy))];
+    batteryCase();
+    parts.push(put("battery_case", 70, (image, dx, dy) => ink.drawImage(image, BATTERY_CASE.x + dx, BATTERY_CASE.y + dy)));
     const left = marksLeft();
     for (let i = 0; i < left; i++) {
-      const x = 34 + i * 15.7;
+      const x = 33 + i * 16;
       const part = Math.min(1, left - i); // the last mark gets shorter as it drains
       if (left <= BATTERY.wrongPassword && !calm && now % 900 < 300) continue; // last try: blink
-      const h = Math.round(54 * part);
-      parts.push(put("tally", 60, (image, dx, dy) => ink.drawImage(image, 0, 54 - h, 18, h, Math.round(x) + dx, 30 + 54 - h + dy, 18, h)));
+      const h = Math.round(40 * part), from = Math.round(54 * part);
+      parts.push(put("tally", 60, (image, dx, dy) => ink.drawImage(image, 0, 54 - from, 18, from, x + dx, 77 - h + dy, 18, h)));
     }
     for (const part of parts) part.outline(); // all outlines first, so none covers its neighbour
     for (const part of parts) part.fill();
   }
-  function drawCatName() {
-    const k = 4, w = textWidth(CONFIG.catName, k), x = Math.round(414 - w / 2), y = 134;
-    text(ink, CONFIG.catName, x, y, k, DARK); // the password: must stay readable where the light fades
-    for (let i = 0; i < 9; i++) ink.fillRect(438 + i * 4, 206 + i * 4 - (i > 5 ? 3 : 0), 4, 4); // little line to the cat
-  }
   const wave = (x) => x < 290 ? 323 - 7 * Math.sin((x - 137) / 153 * Math.PI) : 322 + 52 * (1 - Math.cos(Math.min(1, (x - 290) / 200) * Math.PI)) / 2;
   function drawTyped() {
-    text(ink, CONFIG.passwordLabel, 96, 204, 3, LILAC);
+    text(ink, CONFIG.passwordLabel, 96, 204, 3, DARK); // dark: the screen behind it is lit lilac
     let x = 137;
     [...s.typed].forEach((c, i) => {
       const y = Math.round(wave(x)), fresh = i === s.typed.length - 1 && now - s.typedAt < 800;
@@ -535,7 +632,7 @@
       x += 24;
     });
     if (now % 1000 < 600) {
-      ink.fillStyle = LILAC;
+      ink.fillStyle = DARK;
       for (let i = 0; i < 14; i++) ink.fillRect(x - 6 + i, Math.round(wave(x)) + 18 - i * 3, 4, 3);
     }
   }
@@ -560,15 +657,15 @@
   }
   const label = (t, key, k, color) => text(ink, t, Math.round(key.x + (key.w - textWidth(t, k)) / 2), Math.round(key.y + key.h / 2 - 8.5 * k), k, color);
 
+  function drawBackKey(key) {
+    icon(BACK, key.x + 14, key.y + 27, 4, YELLOW);
+    text(ink, "back", key.x + 62, key.y + 12, 3, YELLOW);
+  }
   function drawKeyboard() {
     let popup = null;
     for (const key of Keyboard.LAYERS[s.layer]) {
       const down = s.pressed && s.pressed.key === key && (s.held || now - s.pressed.at < 130);
-      if (key.kind === "bar") {
-        icon(BACK, key.x + 14, key.y + 27, 4, YELLOW);
-        text(ink, "back", key.x + 62, key.y + 12, 3, YELLOW);
-        continue;
-      }
+      if (key.kind === "bar") { drawBackKey(key); continue; }
       ink.fillStyle = DARK; // shadow under the key
       ink.fillRect(key.x + 4, key.y + key.h - 8, key.w - 8, 14);
       const fill = key.kind === "go" ? (down ? YELLOW : LILAC) : down && key.kind !== "char" ? LILAC : key.kind === "special" ? SHADE : GREY;
@@ -663,19 +760,69 @@
       if (!melted && off < 0) ctx.drawImage(src, i * sx, src.height - 8, sx, 4, i * CW, H + off, CW, -off);
     }
   }
-  function drawBlack() {
-    ctx.fillStyle = DARK;
-    ctx.fillRect(0, 0, W, H);
+  // A glowing line at the hinge and what to do: "close it" at the end, "open it" at the start.
+  function hingeHint(y, label, above = false) {
     const t = now - s.since - T.hintAfter;
     if (t < 0) return;
-    const glow = ctx.createLinearGradient(0, BOTTOM.y - 65, 0, BOTTOM.y + 55);
+    const glow = ctx.createLinearGradient(0, y - 60, 0, y + 60);
     glow.addColorStop(0, "rgba(241,144,252,0)");
     glow.addColorStop(0.5, LILAC);
     glow.addColorStop(1, "rgba(241,144,252,0)");
     ctx.fillStyle = glow;
-    faded(Math.min(1, t / 900) * (calm ? 0.7 : 0.6 + 0.3 * Math.sin(t / 420)), () => ctx.fillRect(0, BOTTOM.y - 65, W, 120));
+    faded(Math.min(1, t / 900) * (calm ? 0.7 : 0.6 + 0.3 * Math.sin(t / 420)), () => ctx.fillRect(0, y - 60, W, 120));
     const k = 3;
-    if (t > 500) text(ink, CONFIG.closeHint, Math.round((W - textWidth(CONFIG.closeHint, k)) / 2), BOTTOM.y + 75, k, YELLOW);
+    if (t > 500) text(ink, label, Math.round((W - textWidth(label, k)) / 2), above ? y - 130 : y + 80, k, YELLOW);
+  }
+  function drawBlack() {
+    ctx.fillStyle = DARK;
+    ctx.fillRect(0, 0, W, H);
+    hingeHint(BOTTOM.y - 5, CONFIG.closeHint);
+  }
+  function drawFlash() { // the opening's light is drawn inside drawOpening; this only ends it
+    if (s.flashAt !== null && (now - s.flashAt) / T.flash >= 1) s.flashAt = null;
+  }
+  // How much light comes out of the console's screens at a moment t (0..1) of the opening.
+  function screenLight(t) {
+    // On the moment the lid starts to lift (the lid hides it, so it shows as the gap opens), full while it
+    // turns over, then dying down softly as the upper screen lands.
+    const most = (CONFIG.openLight + CONFIG.openFlash) * (calm ? 0.55 : 1);
+    if (t < FLASH_PEAK) return most * Math.min(1, t / 0.03);
+    return most * Math.cos((t - FLASH_PEAK) / (1 - FLASH_PEAK) * Math.PI / 2) ** 2;
+  }
+  // Light shining from the middle of height "from", kept inside the band top..bottom: a wash over the whole
+  // screen, fading away from the hinge, with a hotspot in the middle of the hinge. onInk: also over the lines.
+  function glowBand(top, bottom, from, amount, onInk) {
+    if (bottom <= top || amount <= 0) return;
+    const away = from <= top ? 1 : -1; // which way the light spreads
+    const stops = (light, curve) => {
+      for (let i = 0; i <= 12; i++) { // fades along a curve, many steps, so no rings show in the dither
+        const f = i / 12, [r, gr, b] = mix([250, 239, 168], [241, 144, 252], Math.min(1, f * 1.5)); // yellow turning lilac
+        light.addColorStop(f, `rgba(${r | 0},${gr | 0},${b | 0},${curve(f)})`);
+      }
+    };
+    for (const g of onInk ? [ctx, ink] : [ctx]) {
+      const wash = g.createLinearGradient(0, from, 0, from + away * H * 0.6);
+      stops(wash, (f) => Math.cos(f * Math.PI / 2) ** 2);
+      g.globalAlpha = Math.min(1, amount * 0.65);
+      g.fillStyle = wash;
+      g.fillRect(0, top, W, bottom - top);
+      const rx = W * 0.55, ry = H * 0.32; // the hotspot: wider than tall on screen
+      g.save();
+      g.translate(W / 2, from);
+      g.scale(rx / ry, 1);
+      const spot = g.createRadialGradient(0, 0, 0, 0, 0, ry);
+      stops(spot, (f) => Math.cos(f * Math.PI / 2) ** 2);
+      g.globalAlpha = Math.min(1, amount);
+      g.fillStyle = spot;
+      g.fillRect(-W / 2 * ry / rx, top - from, W * ry / rx, bottom - top);
+      g.restore();
+      g.globalAlpha = 1;
+    }
+  }
+  function drawTitle() { // the start's mirror of the end title
+    ctx.fillStyle = DARK;
+    ctx.fillRect(0, 0, W, H);
+    text(ink, CONFIG.introTitle, Math.round((W - textWidth(CONFIG.introTitle, 5)) / 2), 500 + down.middle, 5, YELLOW);
   }
   function drawDead() {
     ctx.fillStyle = DARK;
@@ -750,15 +897,14 @@
     let popup = null;
     if (s.screen === "home" || s.screen === "doodle") {
       drawLight();
-      drawPaper();
-      moved(down.picture, drawCatName);
+      drawPaper(); // on home, the wallpaper takes the drawing's place
+      if (s.screen === "home" && CONFIG.wallpaper) moved(down.picture, drawWallLabels);
       ink.drawImage(s.screen === "home" ? img.ink_home : img.ink_doodle, 0, 640 + down.tiles);
       if (s.screen === "doodle") for (const [name, x] of [[CONFIG.tiles.trace, 208], [CONFIG.tiles.spy, 525]])
         text(ink, name, Math.round(x - textWidth(name, 2.4) / 2), 988 + down.tiles, 2.4, YELLOW); // 2.4: the widest that fits the tile
-    }
+    } else if (lit(s.screen)) drawPaper(true); // the other screens keep the light, behind their photos and text
     if (s.screen === "lock") {
       ctx.drawImage(img.lock, 0, down.hinge);
-      drawGlow("lock", 0, down.hinge, 720, 640);
       ctx.drawImage(img.lock, 345, 355, 110, 165, 345, 355 + down.hinge, 110, 165); // the keyhole stays dark
     }
     if (s.screen === "password") {
@@ -768,101 +914,387 @@
     if (keys) popup = drawKeyboard();
     if (s.screen === "files") drawFiles();
     if (s.screen === "gallery") drawGallery();
+    if (BACK_TO[s.screen] && !keys && !s.locked) drawBackKey(BACK_KEY); // the keyboard draws its own
     if (s.refuse) shiftInk(s.refuse.rect, shake(s.refuse.at));
 
     moved(down.status, drawStatus);
-    ink.fillStyle = LILAC; // the console's edges
-    for (const [x, y, w, h] of [[0, 0, W, 11], [0, BOTTOM.y - 10, W, 10], [0, H - 10, W, 10], [0, 0, 11, H], [710, 0, 10, H]]) ink.fillRect(x, y, w, h);
+    ink.drawImage(consoleEdges(), 0, 0);
     drawStylus();
     if (popup) drawPopup(popup);
+  }
+  // The console's lilac edges, drawn by hand: their inner sides wave a little, like the tiles' lines.
+  let edges = null;
+  function consoleEdges() {
+    if (edges && edges.height === H) return edges;
+    const [c, g] = buffer(W, H), hinge = BOTTOM.y - 10, P = 3;
+    const wave = (v, seed) => CONFIG.edgeWiggle * (0.6 * Math.sin(v / 41 + seed) + 0.4 * Math.sin(v / 17 + seed * 3)); // -1..1 times edgeWiggle
+    const band = (from, to, at, along, seed) => { // along: the band's length; at(v, w) gives a point
+      g.beginPath();
+      for (let v = 0; v <= along; v += P) g.lineTo(...at(v, from + wave(v, seed)));
+      for (let v = along; v >= 0; v -= P) g.lineTo(...at(v, to + wave(v, seed + 7)));
+      g.closePath();
+      g.fill();
+    };
+    g.fillStyle = LILAC;
+    const across = (v, d) => [v, d], down_ = (v, d) => [d, v];
+    band(-9, 11, across, W, 1); // top
+    band(hinge, hinge + 10, across, W, 2); // between the screens: both sides wave
+    band(H - 10, H + 9, across, W, 3); // bottom
+    band(-9, 11, down_, H, 4); // left
+    band(710, W + 9, down_, H, 5); // right
+    return (edges = c);
+  }
+  // The frogs' names on the wallpaper, handwritten in joined-up pen strokes, each with a curved arrow to its frog.
+  // Each letter: its width and the points the pen passes through, in x-heights (y 0 = top of the small letters,
+  // 1 = the baseline); dot: where an i's dot goes. Letters join up: one letter's last point leads into the next.
+  const SCRIPT = {
+    v: { w: 0.62, pts: [[0, 0.25], [0.1, 0], [0.22, 0.55], [0.3, 1], [0.42, 0.5], [0.5, 0], [0.44, 0.14], [0.62, 0.12]] },
+    i: { w: 0.42, pts: [[0.12, 0.02], [0.13, 0.55], [0.18, 0.95], [0.3, 0.92], [0.42, 0.6]], dot: [0.17, -0.4] },
+    c: { w: 0.55, pts: [[0.42, 0.12], [0.3, 0], [0.08, 0.3], [0.08, 0.85], [0.3, 1], [0.55, 0.7]] },
+    o: { w: 0.66, pts: [[0.35, 0.02], [0.1, 0.25], [0.08, 0.8], [0.3, 1], [0.48, 0.65], [0.42, 0.08], [0.36, 0.04], [0.5, 0.15], [0.66, 0.1]] },
+  };
+  const SLANT = 0.18; // the writing leans right
+  function handwrite(g, word, x, y, size) { // x, y: the start of the word, at the top of its small letters
+    const pts = [[x, y + size * 0.6]], dots = []; // a small lead-in stroke from below
+    let at = 0;
+    for (const ch of word) {
+      const l = SCRIPT[ch];
+      if (!l) { at += 0.5; continue; }
+      const put = ([px, py]) => [x + (at + px + (1 - py) * SLANT) * size, y + py * size];
+      pts.push(...l.pts.map(put));
+      if (l.dot) dots.push(put(l.dot));
+      at += l.w;
+    }
+    g.beginPath(); // a smooth curve through every point (Catmull-Rom, as Bezier pieces)
+    g.moveTo(...pts[0]);
+    for (let k = 0; k < pts.length - 1; k++) {
+      const [a, b, c, d] = [pts[Math.max(0, k - 1)], pts[k], pts[k + 1], pts[Math.min(pts.length - 1, k + 2)]];
+      g.bezierCurveTo(b[0] + (c[0] - a[0]) / 6, b[1] + (c[1] - a[1]) / 6, c[0] - (d[0] - b[0]) / 6, c[1] - (d[1] - b[1]) / 6, c[0], c[1]);
+    }
+    g.stroke();
+    for (const [dx, dy] of dots) { g.beginPath(); g.arc(dx, dy, g.lineWidth * 0.7, 0, Math.PI * 2); g.fillStyle = g.strokeStyle; g.fill(); }
+    return at * size; // the word's width
+  }
+  function drawWallLabels() {
+    const SIZE = 38; // height of the small letters, in game pixels
+    ink.strokeStyle = DARK;
+    ink.lineWidth = 5;
+    ink.lineCap = ink.lineJoin = "round";
+    for (const { name, at: [x, y], to: [tx, ty] } of CONFIG.wallLabels || []) {
+      const w = handwrite(ink, name, x, y + 20, SIZE);
+      const fx = x + w / 2, fy = y + 20 + SIZE + 14; // the arrow leaves from under the word
+      const bend = [fx + (tx - fx) * 0.1, ty - (ty - fy) * 0.05]; // down first, then across to the frog
+      ink.beginPath();
+      ink.moveTo(fx, fy);
+      ink.quadraticCurveTo(...bend, tx, ty);
+      const a = Math.atan2(ty - bend[1], tx - bend[0]); // the head follows the curve's last direction
+      for (const side of [-1, 1]) { ink.moveTo(tx, ty); ink.lineTo(tx - 22 * Math.cos(a + side * 0.5), ty - 22 * Math.sin(a + side * 0.5)); }
+      ink.stroke();
+    }
   }
   function outline(r, w, color) {
     ink.strokeStyle = color;
     ink.lineWidth = w;
     ink.strokeRect(r.x + w / 2, r.y + w / 2, r.w - w, r.h - w);
   }
-  function drawCase() { // the closed console keeps its size; the dark room behind it fills the rest
-    const edge = 635, room = H - (BASE_H - edge), cut = W * edge / room;
-    ctx.drawImage(img.case, (W - cut) / 2, 0, cut, edge, 0, 0, W, room);
-    ctx.drawImage(img.case, 0, edge, W, BASE_H - edge, 0, room, W, BASE_H - edge);
+  const LID = 635; // in case.png: the room above, the closed lid below
+  const lidTop = () => BOTTOM.y - 5; // the hinge: where the two screens meet, so the lid can unfold onto the upper one
+  function drawRoom() { // fills the upper half, cropped at the sides if it has to grow
+    const room = lidTop(), cut = Math.min(W, W * LID / room);
+    ctx.drawImage(img.case, (W - cut) / 2, 0, cut, LID, 0, 0, W, room);
   }
+
+
+  function drawLidFace(y, h) { // the closed lid with the stickers, squeezed into height h
+    const full = H - lidTop(), cut = Math.min(W, W * (BASE_H - LID) / full);
+    ctx.drawImage(img.case, (W - cut) / 2, LID, cut, BASE_H - LID, 0, y, W, h);
+  }
+  function drawCase() { // the closed console: the room above the hinge, the lid below it
+    drawRoom();
+    drawLidFace(lidTop(), H - lidTop());
+  }
+  // The lid's front edge, a rounded band of plastic, seen as the lid stands up. Round towards "out".
+  function drawLidEdge(y, h, out) {
+    if (h < 1) return;
+    const r = Math.min(22, h), a = out > 0 ? y : y + h, b = out > 0 ? y + h : y; // a: at the face, b: the rounded end
+    ctx.beginPath();
+    ctx.moveTo(0, a);
+    ctx.lineTo(W, a);
+    ctx.lineTo(W, b - out * r);
+    ctx.quadraticCurveTo(W, b, W - r, b);
+    ctx.lineTo(r, b);
+    ctx.quadraticCurveTo(0, b, 0, b - out * r);
+    ctx.closePath();
+    const side = ctx.createLinearGradient(0, a, 0, b);
+    side.addColorStop(0, LILAC); // light on the rim
+    side.addColorStop(Math.min(0.99, 6 / h), GREY);
+    side.addColorStop(1, SHADE);
+    ctx.fillStyle = side;
+    ctx.fill();
+  }
+  const LID_THICK = 58;
+  let openShot = null; // the open console, drawn again on the lid as it lands
+  // Opening: the lid turns on its hinge through 180 degrees. First its outside, with the stickers, lifts off
+  // the lower screen and darkens; past upright its inside, the upper screen, comes down over the room.
+  function drawOpening() {
+    const t = Math.min(1, (now - s.flashAt) / T.flash), e = 1 - (1 - t) ** 3; // starts moving right away, lands gently
+    const hinge = lidTop(), turn = e * Math.PI, cos = Math.cos(turn);
+    const edge = Math.round(LID_THICK * Math.sin(turn));
+    if (!openShot || openShot[0].height !== H) openShot = buffer(W, H);
+    const [shot, sg] = openShot; // the console as it is once open: both layers in one picture
+    sg.clearRect(0, 0, W, H);
+    sg.drawImage(canvas, 0, 0);
+    sg.drawImage(inkCanvas, 0, 0);
+
+    ink.clearRect(0, 0, W, hinge);
+    drawRoom();
+    const light = screenLight(t); // an overlay on the screens' content only: the folding lid and the room stay above it
+    // Where the lid's free end is, and its edge band around it: the band slides from below that end to above
+    // it as the lid turns, so it sits across the hinge when the lid stands up, and nothing jumps there.
+    const end = cos >= 0 ? hinge + (H - hinge) * cos : hinge + hinge * cos;
+    const bandTop = Math.round(end - edge * (1 - cos) / 2), bandBottom = bandTop + edge;
+    glowBand(hinge, H, hinge, light, true); // the lower screen; the lid, drawn after, hides what it covers
+    ink.clearRect(0, hinge, W, Math.max(0, bandBottom - hinge)); // the lid's part over the lower screen
+    const shadow = ctx.createLinearGradient(0, bandBottom, 0, bandBottom + 90); // the lid's shadow on it
+    shadow.addColorStop(0, "rgba(43,38,43,0.75)");
+    shadow.addColorStop(1, "rgba(43,38,43,0)");
+    ctx.fillStyle = shadow;
+    faded(Math.sin(turn), () => ctx.fillRect(0, Math.max(hinge, bandBottom), W, 90));
+    const area = wallArea;
+    wallArea = null; // the room shows above the hinge until the upper screen comes down
+    if (cos >= 0) { // outside up: over the lower screen
+      const h = Math.round(end - hinge);
+      if (h > 0) {
+        drawLidFace(hinge, h);
+        ctx.fillStyle = DARK;
+        faded((1 - cos) * 0.85, () => ctx.fillRect(0, hinge, W, h)); // turning away from the light
+      }
+      drawLidEdge(bandTop, edge, 1);
+    } else { // inside down: the upper screen landing over the room
+      const y = Math.round(end), h = hinge - y;
+      if (h > 0) {
+        ctx.drawImage(shot, 0, 0, W, hinge, 0, y, W, h);
+        const squeeze = (r) => ({ ...r, y: y + r.y * h / hinge, h: r.h * h / hinge });
+        if (area) wallArea = { photo: squeeze(area.photo), light: squeeze(area.light) }; // squeezed with it
+        glowBand(y, hinge, hinge, light, false); // the light on the upper screen's content, under the lid's shading
+        ctx.fillStyle = DARK;
+        faded((1 + cos) * 0.85, () => ctx.fillRect(0, y, W, h)); // still turned away, then facing the light
+      }
+      drawLidEdge(bandTop, edge, -1);
+    }
+  }
+  function drawClosed() {
+    drawCase();
+    if (s.flashAt === null) hingeHint(lidTop(), CONFIG.openHint, true); // above the line, in the dark room: the lid is busy with stickers
+  }
+  const BIG_PHOTO = () => ({ x: 49, y: 127 + down.picture, w: 622, h: 464 }); // a photo on the upper screen
   function drawBigPhoto(photo) { // on the upper screen
-    const big = { x: 49, y: 127 + down.picture, w: 622, h: 464 };
-    if (photo) drawGlow("photo_" + photo, big.x, big.y, big.w, big.h);
-    if (photo) ctx.drawImage(img["photo_" + photo], big.x, big.y, big.w, big.h);
+    const big = BIG_PHOTO();
+    if (photo && img["photo_" + photo]) drawGlow("photo_" + photo, big.x, big.y, big.w, big.h);
+    if (photo && picture(photo)) ctx.drawImage(picture(photo), big.x, big.y, big.w, big.h);
     outline(big, 4, YELLOW);
   }
-  // The password as a drawing to be read from a flat angle: every letter far too tall and wider at the top.
-  // Seen from below with the phone tilted, both cancel out and the letters look normal.
-  function angleDrawing() {
-    const w = 622, h = 464, [c, g] = buffer(w, h), { stretch, spread, scribble, gaps } = CONFIG.angle;
-    g.fillStyle = YELLOW;
-    g.fillRect(0, 0, w, h);
+  // The password hidden in a photo as an oblique anamorphosis, made like a grid transfer: the name is drawn
+  // in plain letters, then every point is carried onto a perspective grid that runs away from the eye.
+  // The letters end up far too long and wider at the far end; seen from that side with the phone tilted
+  // flat, both cancel out and the name looks normal. Head-on it is a strange stretched shape in the photo.
+  let hintPlace = null; // where the word went, for dev mode's check
+  function hiddenIn(photo) {
+    const w = 622, h = 464, [c, g] = buffer(w, h), { stretch, spread, view } = CONFIG.angle;
+    g.drawImage(photo, 0, 0, w, h);
 
-    const name = PASSWORD.toUpperCase(), [word, wg] = buffer(textWidth(name, 1), ROWS);
-    text(wg, name, 0, 0, 1, YELLOW);
-    const bits = wg.getImageData(0, 0, word.width, ROWS).data, on = (x, y) => x >= 0 && x < word.width && y >= 0 && y < ROWS && bits[(y * word.width + x) * 4 + 3] ? 1 : 0;
-    const used = Array.from({ length: ROWS }, (_, y) => y).filter((y) => Array.from({ length: word.width }, (_, x) => on(x, y)).some(Boolean));
-    const first = used[0], rows = used[used.length - 1] - first + 1;
+    // The name, flat: yellow letters in a dark outline.
+    const K = 8, line = 7, name = PASSWORD;
+    const [flat, fg] = buffer(textWidth(name, K) + 2 * line + 2, ROWS * K + 2 * line + 2);
+    for (let i = 0; i < 24; i++) { // the outline: the letters pushed out in every direction
+      const t = i / 24 * Math.PI * 2;
+      text(fg, name, line + 1 + Math.round(Math.cos(t) * line), line + 1 + Math.round(Math.sin(t) * line), K, DARK);
+    }
+    text(fg, name, line + 1, line + 1, K, YELLOW);
+    const fw = flat.width, fh = flat.height, fp = fg.getImageData(0, 0, fw, fh).data;
+    let top = fh, bottom = 0; // rows the letters really use
+    for (let y = 0; y < fh; y++) for (let x = 0; x < fw; x++) if (fp[(y * fw + x) * 4 + 3]) { top = Math.min(top, y); bottom = Math.max(bottom, y + 1); }
+    const rows = bottom - top;
 
-    // Uses the full height. Names too long for the paper get narrower letters, so they need a flatter angle.
-    const top = 10, bottom = h - 10, tall = bottom - top, middle = w / 2;
-    const wide = Math.min((w - 40) / spread, tall / stretch / rows * word.width * 2 / (1 + spread)); // at the bottom
-    const image = g.getImageData(0, 0, w, h), px = image.data, dark = channels(DARK);
-    // Scribbles: flat strokes. Each has a rank from 0 to 1, spread evenly over neighbouring strokes, so from
-    // the flat angle they blur into one grey. Letters draw more ranks than the paper around them. Beside the
-    // word there are as many as in the word on average, in short pieces, so its place doesn't show.
-    const STROKE = 4, random = (a, b) => { const r = Math.sin(a * 127.1 + b * 311.7) * 43758.5453; return r - Math.floor(r); };
-    const share = bits.filter((v, i) => i % 4 === 3 && v && i >= first * word.width * 4 && i < (first + rows) * word.width * 4).length / (rows * word.width);
-    const beside = share * (1 - gaps) + (1 - share) * scribble;
-    const rank = (x, y, pieces) => {
-      const line = Math.floor((y + 5 * Math.sin(x / 70 + y / 160)) / STROKE), at = x / 75 + random(line, 1) * 9, i = Math.floor(at), f = at - i, ease = f * f * (3 - 2 * f);
-      const r = line * 0.618034 + 0.25 * (random(line, i + 5) * (1 - ease) + random(line, i + 6) * ease) + (pieces ? 0.5 * random(line, Math.floor(x / 17 + random(line, 2)) + 90) : 0);
-      return r - Math.floor(r);
-    };
-    for (let y = top; y < bottom; y++) {
-      const depth = 1 + (bottom - y) / tall * (spread - 1); // distance from the eye
-      const v = first + rows * (1 - (1 - 1 / depth) / (1 - 1 / spread)) - 0.5, y0 = Math.floor(v), fy = v - y0;
-      for (let x = 0; x < w; x++) {
-        const hand = 1.6 * Math.sin(y / 37 + x / 90) + 0.8 * Math.sin(y / 13 + x / 41); // not ruler-straight
-        const u = ((x + hand - middle) / (wide * depth) + 0.5) * word.width - 0.5, x0 = Math.floor(u), fx = u - x0;
-        const there = (on(x0, y0) * (1 - fx) + on(x0 + 1, y0) * fx) * (1 - fy) + (on(x0, y0 + 1) * (1 - fx) + on(x0 + 1, y0 + 1) * fx) * fy;
-        const letter = there > 0.5, edge = 14 * Math.sin(y * 0.7) + 14; // the scribble ends unevenly
-        if (x < edge || x > w - edge) continue;
-        const away = u < -1 || u > word.width;
-        if (rank(x, y, away) < (away ? beside : letter ? 1 - gaps : scribble)) px.set(dark, (y * w + x) * 4);
+    // Two directions: "far" runs away from the eye, "across" at a right angle to it, the way the name reads.
+    // Corner: the eye at the bottom left, looking along the diagonal. Below: the eye at the bottom edge.
+    const diag = Math.hypot(w, h), cx = w / 2, cy = h / 2;
+    const [fx, fy, ax, ay] = view === "below" ? [0, -1, 1, 0] : [w / diag, -h / diag, h / diag, w / diag];
+    // How far the photo reaches across, on each side, at a given distance along "far".
+    const room = (a) => {
+      let lo = -Infinity, hi = Infinity;
+      for (const [f, s, lim] of [[fx, ax, cx], [fy, ay, cy]]) {
+        if (!s) { if (Math.abs(a * f) > lim) return -1; continue; }
+        const t1 = (-lim - a * f) / s, t2 = (lim - a * f) / s;
+        lo = Math.max(lo, Math.min(t1, t2)); hi = Math.min(hi, Math.max(t1, t2));
       }
+      return Math.min(hi, -lo);
+    };
+    // The widest name that fits, its length following from how stretched the letters are.
+    const long = stretch * rows / fw * (1 + spread) / 2; // length per width
+    let wide = 2 * room(0);
+    while (wide > 40) {
+      const half = wide * long / 2;
+      if (room(-half) - 12 >= wide / 2 && room(half) - 12 >= wide * spread / 2) break;
+      wide -= 2;
+    }
+    const tall = wide * long, near = -tall / 2;
+    hintPlace = { near, tall, wide, spread, fx, fy, ax, ay };
+
+    const image = g.getImageData(0, 0, w, h), px = image.data;
+    const at = (x, y, k) => x < 0 || y < 0 || x >= fw || y >= fh ? 0 : fp[(y * fw + x) * 4 + k];
+    for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
+      const a = (x - cx) * fx + (y - cy) * fy, b = (x - cx) * ax + (y - cy) * ay;
+      if (a < near - 1 || a > near + tall + 1) continue;
+      const depth = 1 + (a - near) / tall * (spread - 1); // distance from the eye
+      const v = top + rows * (1 - (1 - 1 / depth) / (1 - 1 / spread)) - 0.5; // even steps for the eye
+      const u = (b / (wide * depth) + 0.5) * fw - 0.5;
+      const x0 = Math.floor(u), y0 = Math.floor(v), dx = u - x0, dy = v - y0;
+      const sample = (k) => (at(x0, y0, k) * (1 - dx) + at(x0 + 1, y0, k) * dx) * (1 - dy) + (at(x0, y0 + 1, k) * (1 - dx) + at(x0 + 1, y0 + 1, k) * dx) * dy;
+      const alpha = sample(3) / 255;
+      if (alpha <= 0) continue;
+      const i = (y * w + x) * 4;
+      for (let k = 0; k < 3; k++) px[i + k] = px[i + k] * (1 - alpha) + sample(k) * alpha; // soft edges fade towards the dark outline
     }
     g.putImageData(image, 0, 0);
     return c;
   }
-  function drawFiles() {
-    if (s.file) drawBigPhoto(s.file); // empty until a picture is opened
-    const middle = (r, h) => Math.round(r.y + (r.h - h) / 2);
-    for (const r of FILES) {
-      const open = r.kind === "picture" && r.photo === s.file; // the opened picture: pink row, dark text
-      if (open) { ctx.fillStyle = LILAC; ctx.fillRect(r.x, r.y, r.w, r.h); }
-      const name = r.kind === "picture" ? "icon_picture" : "icon_folder", icon = open ? darkCopy(name) : img[name];
-      ink.drawImage(icon, LIST.icon, middle(r, icon.height));
-      text(ink, r.name, LIST.name, middle(r, 51), 3, open ? DARK : YELLOW);
-      if (r.kind === "locked") ink.drawImage(img.icon_lock, LIST.lock, middle(r, img.icon_lock.height));
+  // The file list, like the sketch: a small picture in a frame, the name, the date in a box, the time.
+  function scribbles() { // a dark page covered in looping pen scribbles, always the same ones
+    const w = 622, h = 464, [c, g] = buffer(w, h);
+    let seed = 7;
+    const rnd = () => (seed = (seed * 16807) % 2147483647) / 2147483647;
+    g.imageSmoothingEnabled = true;
+    g.fillStyle = DARK;
+    g.fillRect(0, 0, w, h);
+    g.lineCap = g.lineJoin = "round";
+    for (let i = 0; i < 26; i++) {
+      g.strokeStyle = [SHADE, GREY, GREY, LILAC][Math.floor(rnd() * 4)];
+      g.lineWidth = 2 + rnd() * 5;
+      let x = rnd() * w, y = rnd() * h, a = rnd() * 7;
+      g.beginPath();
+      g.moveTo(x, y);
+      for (let j = 0; j < 40; j++) { // a pen going round in loops as it moves along
+        a += 0.9 + rnd() * 0.6;
+        x += Math.cos(a) * 26 + (rnd() - 0.5) * 30;
+        y += Math.sin(a) * 26 + (rnd() - 0.5) * 30;
+        g.lineTo(x, y);
+      }
+      g.stroke();
     }
+    return c;
+  }
+  function drawFiles() {
+    glide();
+    if (s.file) drawBigPhoto(s.file); // empty until a picture is opened
+    const v = scrollView(), middle = (r, h) => Math.round(r.y + (r.h - h) / 2);
+    scrolled(v, (seen) => {
+      for (const r of FILES) {
+        if (!seen(r)) continue;
+        const open = r.kind === "picture" && r.photo === s.file; // the opened picture: pink row, dark text, a thick frame
+        const fg = open ? DARK : YELLOW;
+        if (open) { ctx.fillStyle = LILAC; ctx.fillRect(r.x, r.y, r.w, r.h); }
+        const size = Math.min(96, r.h - 22), box = { x: LIST.icon, y: middle(r, size), w: size, h: size };
+        if (r.kind === "picture") {
+          const pic = thumb(r.photo, size, size);
+          if (pic) ctx.drawImage(pic, box.x, box.y);
+        } else {
+          const name = r.kind === "locked" ? "icon_lock" : "icon_folder", icon = open ? darkCopy(name) : img[name];
+          const k = Math.min(1, (size - 16) / icon.width);
+          ink.drawImage(icon, Math.round(box.x + (size - icon.width * k) / 2), Math.round(box.y + (size - icon.height * k) / 2), icon.width * k, icon.height * k);
+        }
+        outline(box, open ? 8 : 4, fg);
+        text(ink, r.name, box.x + size + 14, middle(r, 51), 3, fg);
+        if (r.time) text(ink, r.time, 703 - textWidth(r.time, 2), middle(r, 34) + 3, 2, fg);
+        if (r.date) {
+          const w = textWidth(r.date, 2) + 20, date = { x: 608 - w, y: middle(r, 52), w, h: 52 };
+          outline(date, 3, fg);
+          text(ink, r.date, date.x + 10, date.y + 8, 2, fg);
+        }
+        ink.fillStyle = YELLOW;
+        ink.fillRect(r.x, r.y + r.h - 1, r.w, 3); // the line under each row
+      }
+    });
     ink.fillStyle = YELLOW;
-    for (const r of FILES.slice(1)) ink.fillRect(r.x, r.y - 1, r.w, 3);
-    ink.fillRect(LIST.left - 1, BOTTOM.y, 3, BOTTOM.h);
-    ink.fillRect(LIST.bar.x, BOTTOM.y + LIST.bar.y, LIST.bar.w, LIST.bar.h); // scroll bar
+    ink.fillRect(LIST.left - 1, v.top, 3, v.end - v.top);
+    drawScrollBar(v);
+    // "modify": a thick round button under the list
+    const m = MODIFY, push = s.refuse && s.refuse.rect === MODIFY ? shake(s.refuse.at) : 0;
+    ink.strokeStyle = YELLOW;
+    ink.lineWidth = 7;
+    ink.beginPath();
+    ink.roundRect(m.x + push + 3.5, m.y + 3.5, m.w - 7, m.h - 7, 22);
+    ink.stroke();
+    text(ink, "modify", m.x + push + Math.round((m.w - textWidth("modify", 3)) / 2), m.y + Math.round((m.h - 51) / 2) - 2, 3, YELLOW);
+  }
+  const STAND = Object.fromEntries(CONFIG.files.filter((f) => f.stand).map((f) => [f.photo, f.stand]));
+  const picture = (name) => img["photo_" + name] || img[name] || (STAND[name] ? picture(STAND[name]) : null); // null: no picture yet
+  const THUMBS = { bird: "thumb_0", flowers: "thumb_1", forest: "thumb_2", portrait: "thumb_3" }; // the drawn ones
+  const thumbs = {};
+  function thumb(name, w = 275, h = 206) { // a small picture: a drawn one, or the middle of the photo cut to the shape asked for
+    if (w === 275 && img[THUMBS[name]]) return img[THUMBS[name]];
+    const key = name + w + "x" + h, pic = picture(name);
+    if (thumbs[key] || !pic) return thumbs[key] || null;
+    const [c, g] = buffer(w, h), k = Math.max(w / pic.width, h / pic.height);
+    g.imageSmoothingEnabled = true;
+    g.drawImage(pic, (w - pic.width * k) / 2, (h - pic.height * k) / 2, pic.width * k, pic.height * k);
+    return (thumbs[key] = c);
+  }
+  // Scrolling, for the file list and the gallery: the things in it and the window they are seen through.
+  function scrollView(screen = s.screen) {
+    if (screen === "files") return { items: FILES, top: LIST.top, end: MODIFY.y - 10 };
+    if (screen === "gallery") return { items: PHOTOS, top: LIST.top, end: LIST.end };
+    return null;
+  }
+  function scrollReach(screen = s.screen) { // how far it can scroll: until the last one sits just above the window's bottom
+    const v = scrollView(screen);
+    if (!v || !v.items || !v.items.length) return 0;
+    const first = v.items[0], last = v.items[v.items.length - 1];
+    return Math.max(0, last.y + last.h + (first.y - v.top) - v.end);
+  }
+  function scrollBy(by, screen = s.screen) { s.scroll[screen] = Math.max(0, Math.min(scrollReach(screen), s.scroll[screen] + by)); }
+  let glideAt = 0;
+  function glide() { // after a flick the list keeps sliding and slows down
+    const dt = Math.min(50, now - glideAt), at = s.scroll[s.screen];
+    glideAt = now;
+    if (s.drag || !s.fling) return;
+    scrollBy(s.fling * dt);
+    s.fling *= Math.pow(0.994, dt);
+    if (Math.abs(s.fling) < 0.02 || at <= 0 || at >= scrollReach()) s.fling = 0;
+  }
+  function scrolled(v, paint) { // draws inside the window, moved by the scroll
+    const by = s.scroll[s.screen];
+    for (const g of [ctx, ink]) { g.save(); g.beginPath(); g.rect(0, v.top, W, v.end - v.top); g.clip(); g.translate(0, -by); }
+    paint((r) => r.y + r.h + 6 >= v.top + by && r.y - 6 <= v.end + by); // whether a thing is in sight
+    for (const g of [ctx, ink]) g.restore();
+  }
+  function drawScrollBar(v) { // at the left of the list
+    const reach = scrollReach(), room = v.end - v.top - 16;
+    if (!reach) return;
+    const h = Math.max(60, room * (v.end - v.top) / (v.end - v.top + reach));
+    ink.fillStyle = YELLOW;
+    ink.fillRect(LIST.bar.x, Math.round(v.top + 8 + (room - h) * s.scroll[s.screen] / reach), LIST.bar.w, Math.round(h));
   }
   function drawGallery() {
+    glide();
     drawBigPhoto(s.photo);
-    PHOTOS.concat(REST).forEach((r, i) => {
-      ctx.drawImage(img["thumb_" + i], r.x, r.y, r.w, r.h);
-      outline(i < 4 ? r : { ...r, h: 200 }, 6, r.name && r.name === s.photo ? YELLOW : GREY);
+    const v = scrollView();
+    scrolled(v, (seen) => {
+      for (const r of PHOTOS) {
+        if (!seen(r)) continue;
+        ctx.drawImage(thumb(r.name), r.x, r.y, r.w, r.h);
+        outline(r, 6, r.name === s.photo ? YELLOW : GREY);
+      }
     });
+    drawScrollBar(v);
   }
 
   function draw() {
     ink.clearRect(0, 0, W, H);
-    if (INTERACTIVE.has(s.screen)) drawConsole();
+    wallArea = null;
+    if (INTERACTIVE.has(s.screen)) { drawConsole(); if (s.flashAt !== null) drawOpening(); }
+    else if (s.screen === "title") drawTitle();
+    else if (s.screen === "closed") drawClosed();
     else if (s.screen === "glitch") drawGlitch();
     else if (s.screen === "black") drawBlack();
     else if (s.screen === "dead") drawDead();
@@ -881,6 +1313,7 @@
         ctx.restore();
       }
     }
+    drawFlash();
     drawSpeech();
   }
 
@@ -892,7 +1325,9 @@
     draw();
     // With the light at the stylus, the upper screen stays evenly dotted: all light is below.
     const evenTo = CONFIG.dither.light === "follow" && INTERACTIVE.has(s.screen) ? place.y + (BOTTOM.y - 5) * place.unit : 0;
-    if (filter) filter.show(now, clueGlow(), calm, { evenTo, split: place.y + (BOTTOM.y - 5) * place.unit, ...oneColour() });
+    const onScreen = (r) => r && [place.x + r.x * place.unit, place.y + r.y * place.unit, r.w * place.unit, r.h * place.unit];
+    const wall = onScreen(wallArea && wallArea.photo), wallLight = onScreen(wallArea && wallArea.light);
+    if (filter) filter.show(now, clueGlow(), calm, { evenTo, split: place.y + (BOTTOM.y - 5) * place.unit, wall, wallLight, ...oneColour() });
     else for (const c of [canvas, inkCanvas]) plain.drawImage(c, place.x, place.y, W * place.unit, H * place.unit);
     requestAnimationFrame(frame);
   }
@@ -924,9 +1359,42 @@
       Sound.wake();
       const p = at(e);
       aim(p, true);
+      // On a list that scrolls a finger may drag it: the tap waits until the finger lifts without moving.
+      const v = !s.locked && scrollView();
+      if (v && p.y >= v.top && p.y <= v.end && scrollReach()) {
+        s.drag = { y: p.y, from: p.y, at: now, scroll: s.scroll[s.screen], moved: false, start: p };
+        s.fling = 0;
+        return;
+      }
       tap(p);
     });
-    for (const type of ["pointerup", "pointercancel", "blur"]) addEventListener(type, () => { s.held = false; });
+    addEventListener("pointermove", (e) => {
+      const d = s.drag;
+      if (!d || onPanel(e)) return;
+      const p = at(e);
+      if (Math.abs(p.y - d.from) > 12) d.moved = true;
+      if (!d.moved) return;
+      const dt = Math.max(1, now - d.at);
+      s.fling = 0.6 * s.fling + 0.4 * (d.y - p.y) / dt; // how fast the finger goes, for the glide after
+      d.y = p.y;
+      d.at = now;
+      s.scroll[s.screen] = d.scroll;
+      scrollBy(d.from - p.y);
+    });
+    addEventListener("wheel", (e) => {
+      if (onPanel(e) || !scrollView() || s.locked) return;
+      e.preventDefault();
+      s.fling = 0;
+      scrollBy(e.deltaY * (e.deltaMode === 1 ? 40 : 1) * H / innerHeight);
+    }, { passive: false });
+    for (const type of ["pointerup", "pointercancel", "blur"]) addEventListener(type, (e) => {
+      s.held = false;
+      const d = s.drag;
+      if (!d) return;
+      s.drag = null;
+      if (!d.moved && type === "pointerup") tap(d.start);
+      else if (now - d.at > 80) s.fling = 0; // the finger stopped before it lifted
+    });
     addEventListener("contextmenu", (e) => e.preventDefault());
     addEventListener("keydown", (e) => {
       if (e.ctrlKey || e.metaKey || e.altKey || onPanel(e)) return;
@@ -939,8 +1407,14 @@
         e.preventDefault();
         if (name.length === 1 && name !== " ") { s.layer = layer; s.shift = e.key !== name; }
         press(Keyboard.LAYERS[s.layer].find((k) => k.k === name));
-      } else if (!e.repeat && (name === "enter" || name === " ")) {
+      } else if (scrollView() && (name === "arrowdown" || name === "arrowup")) {
+        e.preventDefault();
+        s.fling = 0;
+        scrollBy((name === "arrowdown" ? 1 : -1) * (s.screen === "files" ? FILES[0].h : 237)); // one row
+      } else if (!e.repeat && name === "close") back();
+      else if (!e.repeat && (name === "enter" || name === " ")) {
         if (s.screen === "black") closeConsole();
+        else if (s.screen === "closed") openConsole();
         else if (s.screen === "end") restart();
       }
     });
@@ -965,8 +1439,33 @@
   }
 
   // Dev mode only: show one screen straight away, without playing up to it.
+  // Five colours, dark to light, from the wallpaper as the filter shows it: the dithered pixels in a strip
+  // along its edges, sorted by brightness and cut into five equal groups; each group gives its most common colour.
+  async function ditheredEdgeColours(strip = 16) {
+    if (!filter) return null;
+    if (s.screen !== "home") { jump("home"); await new Promise((r) => setTimeout(r, 900)); } // the light takes 500ms to come up
+    const p = wallArea && wallArea.photo;
+    if (!p) return null;
+    const box = [p.x, p.y, p.w, p.h].map((v, i) => Math.round((i < 2 ? place[i ? "y" : "x"] : 0) + v * place.unit));
+    const px = await filter.read(box), [, , w, h] = box, cut = Math.round(strip * place.unit), edge = [];
+    for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
+      if (x >= cut && x < w - cut && y >= cut && y < h - cut) continue;
+      const i = (y * w + x) * 4;
+      edge.push([px[i], px[i + 1], px[i + 2]]);
+    }
+    edge.sort((a, b) => brightness(...a) - brightness(...b));
+    const hex = (c) => "#" + c.map((v) => v.toString(16).padStart(2, "0")).join("").toUpperCase();
+    return [0, 1, 2, 3, 4].map((k) => {
+      const count = {};
+      for (const c of edge.slice(Math.floor(k * edge.length / 5), Math.floor((k + 1) * edge.length / 5))) count[hex(c)] = (count[hex(c)] || 0) + 1;
+      return Object.keys(count).reduce((a, b) => count[a] >= count[b] ? a : b);
+    });
+  }
   function jump(name) {
     reset();
+    if (name === "intro") return;
+    s.after = null;
+    s.locked = false;
     s.speech = null;
     const path = ORDER.indexOf(name) + 1 || ORDER.length;
     ORDER.slice(0, path).forEach((n) => s.seen.add(n));
@@ -976,15 +1475,17 @@
     if (name === "bird" || name === "glitch") s.photo = "bird";
     if (name === "glitch") { s.locked = true; startGlitch(); }
     if (name === "lock" || name === "password") restPen();
-    if (name === "angle") { s.screen = "files"; s.file = "angle"; }
+    if (name === "angle") { s.screen = "files"; s.file = CONFIG.angle.photo; }
     if (name === "case") s.locked = true;
   }
-  if (CONFIG.devMode) window.DevGame = { jump, calm };
+  if (CONFIG.devMode) window.DevGame = { jump, calm, relayout: () => arrange(H), hint: () => img["photo_" + CONFIG.angle.photo], hintPlace: () => hintPlace, ditheredEdgeColours };
 
   addEventListener("resize", fit);
   fit();
   Promise.all(Object.keys(ASSETS).map(load)).then(() => {
-    img.photo_angle = angleDrawing();
+    if (!img.photo_tilt) img.photo_tilt = scribbles(); // "tilt me": drawn here, the name goes in below
+    const hint = "photo_" + CONFIG.angle.photo;
+    if (CONFIG.angle.photo) img[hint] = hiddenIn(img[hint]); // null: the name is hidden nowhere
     now = performance.now();
     reset();
     listen();
