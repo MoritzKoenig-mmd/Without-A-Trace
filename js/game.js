@@ -265,7 +265,13 @@
   }
 
   const BATTERY = CONFIG.battery;
+  const DRAIN_MS = 3500; // how long the battery takes to run low on the pigeon
   function marksLeft() {
+    if (s.drained) return 0; // the pigeon's ending empties it
+    if (s.drainFrom) { // the pigeon is open: the battery runs low while Coco talks, then blinks
+      const { at, left } = s.drainFrom, t = Math.min(1, (now - at) / DRAIN_MS), low = Math.min(left, 0.2);
+      return left + (low - left) * t * (2 - t);
+    }
     // Screens alone never empty the battery: one try is always left. The padlock and the gallery are free.
     const opened = ["doodle", "files", "password"].filter((n) => s.seen.has(n)).length;
     const atPassword = Math.max(BATTERY.wrongPassword, BATTERY.full - opened * BATTERY.newScreen);
@@ -431,7 +437,6 @@
     Sound.wrong();
     const left = marksLeft(), lines = CONFIG.coco.wrong;
     if (left <= 0) batteryEmpty();
-    else if (left <= BATTERY.wrongPassword) say(CONFIG.coco.batteryLow);
     else say(lines[Math.min(s.wrong, lines.length) - 1]);
   }
   function batteryEmpty() { // no battery left: the screen melts away, then Coco closes the console
@@ -462,12 +467,16 @@
     Sound.tap();
     if (s.viewed.has(p.name)) return;
     s.viewed.add(p.name); // each new photo uses battery
-    const dying = marksLeft() <= 0;
+    const pigeon = p.name === "bird", dying = pigeon || marksLeft() <= 0;
     s.speech = null;
     if (dying) s.locked = true; // from here the night runs on by itself
-    if (p.name === "bird") {
+    if (pigeon) { // after Coco's lines the battery gives out and the night ends
       foundClue();
-      s.after = { at: now + 900, run: () => say(CONFIG.coco.bird, { blocking: dying, then: dying ? batteryEmpty : null }) };
+      s.drainFrom = { at: now, left: marksLeft() };
+      s.after = { at: now + 900, run: () => say(CONFIG.coco.bird, { blocking: true, then: () => {
+        s.drained = true; // the last mark goes out, then the screen melts
+        s.after = { at: now + 1200, run: batteryEmpty };
+      } }) };
     } else if (dying) s.after = { at: now + 900, run: batteryEmpty };
   }
   function foundClue() { s.clueAt = now; Sound.clue(); }
@@ -479,7 +488,7 @@
     Sound.glitch(T.glitch / 1000);
     s.after = { at: now + T.glitch, run: () => { // the screen is dead: Coco puts the console back
       s.screen = "black"; s.since = now;
-      s.after = { at: now + 900, run: () => say(CONFIG.coco.batteryEmpty, { blocking: true, then: closeConsole }) };
+      s.after = { at: now + 1500, run: closeConsole }; // no words: the empty battery said it
     } };
   }
   // Opening: the lid folds up towards its hinge, showing the lit screens underneath, while their soft

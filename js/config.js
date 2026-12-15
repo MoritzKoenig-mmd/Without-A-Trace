@@ -94,10 +94,8 @@ const CONFIG = {
       ["nope. what would vivi pick?"],
       ["hmm... maybe it's in one of the photos?"],
     ],
-    batteryLow: ["the battery is almost gone! look at the photos."], // before the last try
-    bird: ["what is going on with vivi lately?", "i should put the ds back."], // when the pigeon photo opens
+    bird: ["is it dead?", "what is going on with vivi lately?", "i should put the ds back."], // when the pigeon photo opens
     stickers: ["the stickers... they're all ripped.", "vivi loves these. who did this?"],
-    batteryEmpty: ["oh no. the battery!", "i have to put it back."],
   },
 
   tiles: { trace: "leave a trace", spy: "spy on them" },
@@ -120,7 +118,7 @@ const CONFIG = {
   // The photos behind the password, two to a row, left to right then down; the grid scrolls when they
   // do not fit. Each name is an image in assets/: photo_<name>.png, or <name>.png (so "wallpaper" works).
   // Opening "bird" starts the end of the night; the others only show big on the upper screen.
-  gallery: ["bird", "flowers", "forest", "portrait", "wallpaper", "flowers", "forest", "portrait"],
+  gallery: ["flowers", "forest", "portrait", "wallpaper", "flowers", "forest", "portrait", "bird"], // the pigeon (bird) last
 
   // catName hidden in one photo as an oblique anamorphosis, drawn like a grid transfer: the letters are
   // stretched away from the eye and widen towards the far end, so they look normal only when the phone
