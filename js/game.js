@@ -911,6 +911,10 @@
     s.stylus.ty = p.y;
   }
   function listen() {
+    // Keep canvas drags in the game while allowing embedded taps in Safari.
+    view.addEventListener("touchmove", (event) => {
+      if (event.cancelable) event.preventDefault();
+    }, { passive: false });
     const onPanel = (e) => e.target instanceof Element && e.target.closest("#dev"); // dev mode handles its own input
     addEventListener("pointermove", (e) => { if (!onPanel(e)) aim(at(e)); });
     addEventListener("pointerdown", (e) => {
