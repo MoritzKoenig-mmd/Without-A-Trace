@@ -1,9 +1,8 @@
 // Everything you are likely to edit lives here.
 const CONFIG = {
-  // PLACEHOLDER: the cat's real name is still to be decided.
-  // It is written next to the cat in the doodle AND is the gallery password.
-  // Letters a-z and digits only, up to 12 characters.
-  catName: "biscuit",
+  // The gallery password. Capitals do not matter, and extra spaces are ignored.
+  // Letters a-z, digits and spaces, up to 12 characters.
+  catName: "speak up",
 
   // Dev mode: press Tab in the game, or open index.html#dev (for phones).
   // Set to false before players get the game.
@@ -12,6 +11,18 @@ const CONFIG = {
   // The screen the game is made for, in points: iPhone 13.
   // Computers show it at this size. Phones fill their width and adapt the height.
   screen: { width: 390, height: 844 },
+
+  // Where "back" sits on the lower screen: "top" or "bottom". Also in dev mode.
+  backButton: "top",
+  wallpaper: "wallpaper", // the home screen's picture: an image in assets/ (without .png), or null for the drawing
+  wallpaperShine: 0.5, // how much the console's light shines through the wallpaper: 1 = as the photo is, lower = brighter
+  // Names written on the home wallpaper, each with an arrow to its frog. In game pixels (the game is 720 wide):
+  // at = where the word starts (its top left), to = the arrow's tip.
+  wallLabels: [
+    { name: "vivi", at: [120, 210], to: [285, 335] },
+    { name: "coco", at: [470, 190], to: [505, 330] },
+  ],
+  edgeWiggle: 3, // how much the console's lilac edges wave, in game pixels: 0 = straight
 
   // Dither filter over the whole window (js/dither.js).
   // Try values in dev mode, then use its "copy settings" button and paste here.
@@ -60,6 +71,7 @@ const CONFIG = {
     glowMotion: "still", // whole upper screen: "still", "breathe" or "flicker"
 
     ramp: ["#2B262B", "#383438", "#675D69", "#F190FC", "#FAEFA8"], // colours, dark to light
+    wallRamp: ["#675D69", "#675D69", "#675D69", "#F190FC", "#F190FC"], // the light gradient around the home wallpaper, dark to light (the photo keeps "ramp"); these are the dithered frogs photo's edge colours, dev mode's "from image edges"
   },
 
   // Battery, counted in marks. At zero the console dies and the night ends.
@@ -67,57 +79,76 @@ const CONFIG = {
     full: 4,
     newScreen: 0.5,     // used by each new screen on the way to the password
     wrongPassword: 0.5, // used by each wrong password
+    newPhoto: 0.5,      // used by each new photo opened behind the password; at zero the screen melts and the night ends
   },
 
   // DRAFT: Coco's lines. Each entry is one speech box.
   coco: {
-    start: ["okay. just a quick look.", "what did you do today, vivi?"],
+    start: ["vivi removed the stickers...", "i hope you don't mind, vivi.", "i wonder what i could do tonight."],
     leaveTrace: ["no! then vivi will know i was here."],
-    lock: ["a lock? what's in there?"],
+    modify: ["no! then vivi will know i was here."], // the "modify" button under the file list
+    avatar: [["not right now."], ["i've already been here before."]], // the avatar tile on home: one answer per tap, taking turns
+    camera: [["not right now."], ["i've already been here before."]], // the camera tile on home, the same way
+    lock: ["the image is locked."],
     wrong: [
       ["nope. what would vivi pick?"],
-      ["hmm... maybe it's in the drawing?"],
+      ["hmm... maybe it's in one of the photos?"],
     ],
-    batteryLow: ["the battery is almost gone! look at the drawing."], // before the last try
-    bird: ["is that bird... dead?", "why did you keep this, vivi?"],
+    batteryLow: ["the battery is almost gone! look at the photos."], // before the last try
+    bird: ["what is going on with vivi lately?", "i should put the ds back."], // when the pigeon photo opens
     stickers: ["the stickers... they're all ripped.", "vivi loves these. who did this?"],
     batteryEmpty: ["oh no. the battery!", "i have to put it back."],
   },
 
   tiles: { trace: "leave a trace", spy: "spy on them" },
 
-  // DRAFT: the file list behind "spy on them", top to bottom (six rows fill the screen).
+  // The file list behind "spy on them", top to bottom; it scrolls when the rows do not fit.
+  // Each row: a small picture, the name, the date in a box and the time.
   // "locked" opens the padlock, "picture" shows assets/photo_<photo>.png, "folder" stays shut.
-  // The photo "angle" is no file: the game draws catName in stretched letters under scribbles, readable
-  // when the phone is tilted and seen from below.
-  // PLACEHOLDER pictures: flowers, forest and portrait are also in the locked gallery.
+  // stand: the picture shown until photo_<photo>.png exists (leave it out for an empty frame).
+  // "tilt" is assets/photo_tilt.png (the city at night over the water) with the password hidden in it (see angle below);
+  // without that file the game draws scribbles instead.
   files: [
-    { kind: "locked", name: "keep out!" },
-    { kind: "picture", name: "flowers", photo: "flowers" },
-    { kind: "picture", name: "in the woods", photo: "forest" },
-    { kind: "folder", name: "school" },
-    { kind: "picture", name: "just me", photo: "portrait" },
-    { kind: "picture", name: "tilt me", photo: "angle" },
+    { kind: "picture", name: "best day", photo: "friends", stand: "flowers", date: "jun 14", time: "14:02" },
+    { kind: "picture", name: "in the woods", photo: "woods", stand: "forest", date: "sep 3", time: "17:40" },
+    { kind: "picture", name: "school", photo: "desk", date: "nov 20", time: "08:15" },
+    { kind: "picture", name: "just me", photo: "selfie", stand: "portrait", date: "dec 12", time: "23:58" },
+    { kind: "picture", name: "over by night", photo: "tilt", date: "dec 14", time: "02:47" }, // PLACEHOLDER date
+    { kind: "locked", name: "keep out!", date: "today", time: "03:12" }, // PLACEHOLDER date
   ],
 
+  // The photos behind the password, two to a row, left to right then down; the grid scrolls when they
+  // do not fit. Each name is an image in assets/: photo_<name>.png, or <name>.png (so "wallpaper" works).
+  // Opening "bird" starts the end of the night; the others only show big on the upper screen.
+  gallery: ["bird", "flowers", "forest", "portrait", "wallpaper", "flowers", "forest", "portrait"],
+
+  // catName hidden in one photo as an oblique anamorphosis, drawn like a grid transfer: the letters are
+  // stretched away from the eye and widen towards the far end, so they look normal only when the phone
+  // is tilted flat and seen from the right side.
   angle: {
-    stretch: 4.5, // how many times too tall the letters are: higher = harder to read from the front, flatter angle needed
-    spread: 1.2, // how much wider the top is than the bottom, to match the view from below
-    scribble: 0.31, // share of the paper covered by scribbles: higher = better hidden, but fainter from the angle too
-    gaps: 0.31, // share of the letters broken up by gaps: same effect
+    photo: null, // which photo hides it: "tilt" (the city at night), or any photo name; null = none (taken out for now)
+    view: "corner", // where to look from: "corner" = the bottom left corner, along the diagonal; "below" = the bottom edge
+    stretch: 4.5, // how many times too long the letters are: higher = harder to read head-on, flatter angle needed
+    spread: 1.2, // how much wider the far end is than the near one, to match the perspective
   },
 
   passwordLabel: "password",
+  introTitle: "night 3", // the start, mirroring endTitle
+  openLight: 0, // off for now (was 0.45). How bright the console's light gets as it opens: 0 = none, 1 = the room goes white
+  openFlash: 0, // off for now (was 0.35). The quick flash at its brightest moment: 0 = none, 1 = the whole screen goes yellow
+  openHint: "open it", // the closed console at the start, mirroring closeHint
   closeHint: "close it",
   endTitle: "end of night 3",
   endButton: "play again",
 
   // Milliseconds
   time: {
+    title: 1800,         // start: how long the title stays before the closed console
+    flash: 2800,         // start: the console opening, its lid turning over onto the upper screen
     perLetter: 38,       // typing speed of Coco's lines
     lineStays: 2600,     // how long a finished line stays before moving on
     glitch: 3200,        // length of the meltdown
-    hintAfter: 2500,     // black screen: when the "close it" hint appears
+    hintAfter: 2500,     // when the "open it" and "close it" hints appear
     lookAtStickers: 1800 // quiet moment with the stickers before Coco speaks
   },
 };

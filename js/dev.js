@@ -57,7 +57,7 @@
       ["beatsPerSecond", "Jitter speed", 'how often the drawing is "redrawn"', 1, 15, 1],
     ],
   };
-  const SCREENS = [["home", "home"], ["coco", "coco talks"], ["doodle", "doodle app"], ["files", "file list"], ["angle", "tilt drawing"], ["lock", "padlock"], ["password", "password"],
+  const SCREENS = [["intro", "intro"], ["home", "home"], ["coco", "coco talks"], ["doodle", "doodle app"], ["files", "file list"], ["angle", "hint photo"], ["lock", "padlock"], ["password", "password"],
     ["gallery", "gallery"], ["bird", "bird photo"], ["glitch", "glitch"], ["case", "stickers"], ["end", "end"]];
 
   // Changes survive a reload, unless config.js itself was edited since: then the file wins.
@@ -95,12 +95,44 @@
   const groups = Object.entries(GROUPS).flatMap(([title, controls]) =>
     [el("h2", { textContent: title }), ...controls.map((c) => Array.isArray(c[3]) ? buttons(c) : slider(c))]);
 
-  const colours = el("div", { className: "colours", title: "colours, dark to light" }, ...D.ramp.map((_, i) => {
-    const c = el("input", { type: "color", ariaLabel: `Colour ${i + 1} of 5, dark to light` });
-    c.addEventListener("input", () => { D.ramp[i] = c.value.toUpperCase(); update(); });
-    refresh.push(() => { c.value = D.ramp[i]; });
+  const colourRow = (key, what) => el("div", { className: "colours", title: "colours, dark to light" }, ...D[key].map((_, i) => {
+    const c = el("input", { type: "color", ariaLabel: `${what} colour ${i + 1} of 5, dark to light` });
+    c.addEventListener("input", () => { D[key][i] = c.value.toUpperCase(); update(); });
+    refresh.push(() => { c.value = D[key][i]; });
     return c;
   }));
+  const colours = colourRow("ramp", "Screen");
+  // The light around the home wallpaper: its dark edge takes the first colour, its bright middle the last.
+  const wallColours = colourRow("wallRamp", "Wallpaper light");
+  const sameAsScreen = el("button", { type: "button", textContent: "same as screen" });
+  sameAsScreen.addEventListener("click", () => { D.wallRamp.splice(0, 5, ...D.ramp); update(); });
+  const fromEdges = el("button", { type: "button", textContent: "from image edges", title: "the colours along the dithered wallpaper's edges, as shown on the home screen, dark to light" });
+  fromEdges.addEventListener("click", async () => {
+    const colours = await window.DevGame.ditheredEdgeColours();
+    if (colours) { D.wallRamp.splice(0, 5, ...colours); update(); }
+  });
+  const wallRow = el("div", { className: "row", title: "the light gradient around the home wallpaper, dark to light; the photo keeps the screen's colours" },
+    el("span", { textContent: "Light gradient colours" }), wallColours, el("div", { className: "choice" }, fromEdges, sameAsScreen));
+
+  // Where "back" sits: not a dither setting, so it is saved and reset on its own.
+  const BACK = "without-a-trace.back", BACK_DEFAULT = CONFIG.backButton;
+  try {
+    const saved = JSON.parse(localStorage.getItem(BACK));
+    if (saved && saved.defaults === BACK_DEFAULT) CONFIG.backButton = saved.value;
+  } catch { /* start from config.js */ }
+  window.DevGame.relayout();
+  const backRow = el("div", { className: "row", title: 'where "back" sits on the lower screen' }, el("span", { textContent: "Back button" }),
+    el("div", { className: "choice" }, ...["top", "bottom"].map((v) => {
+      const b = el("button", { type: "button", textContent: v });
+      b.addEventListener("click", () => {
+        CONFIG.backButton = v;
+        window.DevGame.relayout();
+        try { localStorage.setItem(BACK, JSON.stringify({ defaults: BACK_DEFAULT, value: v })); } catch { /* not saved */ }
+        refresh.forEach((f) => f());
+      });
+      refresh.push(() => b.setAttribute("aria-pressed", CONFIG.backButton === v));
+      return b;
+    })));
 
   const jumps = el("div", { className: "jumps" }, ...SCREENS.map(([id, name]) => {
     const b = el("button", { type: "button", textContent: name });
@@ -114,13 +146,20 @@
   for (const type of ["pointerup", "pointercancel", "pointerleave", "blur"]) compare.addEventListener(type, hold(false));
 
   const reset = el("button", { type: "button", textContent: "reset" });
-  reset.addEventListener("click", () => { Object.assign(D, JSON.parse(DEFAULTS)); update(); });
+  reset.addEventListener("click", () => {
+    Object.assign(D, JSON.parse(DEFAULTS));
+    CONFIG.backButton = BACK_DEFAULT;
+    try { localStorage.removeItem(BACK); } catch { /* nothing saved */ }
+    window.DevGame.relayout();
+    update();
+  });
 
   function settings() {
     const lines = [["on", true, ""]];
     for (const [id, , note] of Object.values(GROUPS).flat()) lines.push([id, typeof D[id] === "string" ? `"${D[id]}"` : D[id], note]);
     lines.push(["ramp", D.ramp, "colours, dark to light"]);
-    return `  dither: {\n${lines.map(([k, v, note]) => `    ${k}: ${Array.isArray(v) ? `[${v.map((c) => `"${c}"`).join(", ")}]` : v},${note ? " // " + note : ""}`).join("\n")}\n  },`;
+    lines.push(["wallRamp", D.wallRamp, "the light gradient around the home wallpaper, dark to light (the photo keeps \"ramp\")"]);
+    return `  backButton: "${CONFIG.backButton}",\n\n  dither: {\n${lines.map(([k, v, note]) => `    ${k}: ${Array.isArray(v) ? `[${v.map((c) => `"${c}"`).join(", ")}]` : v},${note ? " // " + note : ""}`).join("\n")}\n  },`;
   }
   const out = el("textarea", { readOnly: true, rows: 6, hidden: true, ariaLabel: "Settings to copy" });
   const copy = el("button", { type: "button", className: "main", textContent: "copy settings" });
@@ -137,8 +176,10 @@
   const close = el("button", { type: "button", textContent: "close" });
   const panel = el("aside", { id: "dev", hidden: true, ariaLabel: "Dither settings" },
     el("header", {}, el("strong", { textContent: "dither" }), fps, close),
+    el("h2", { textContent: "Layout" }), backRow,
     ...groups,
     el("div", { className: "row" }, el("span", { textContent: "Colours" }), colours),
+    el("h2", { textContent: "Wallpaper" }), wallRow,
     el("div", { className: "actions" }, compare, reset, copy), out,
     el("div", { className: "row" }, el("span", { textContent: "Go to screen" }), jumps));
   if (window.DevGame.calm) panel.append(el("p", { textContent: "Your system asks for reduced motion, so jitter is off." }));
